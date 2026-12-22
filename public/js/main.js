@@ -1,5 +1,5 @@
 // main.js — arranque: service worker, sesión, atajos de teclado, instalación PWA y errores globales
-import { state, el, icon, api, toast, setUnauthorizedHandler } from './core.js';
+import { state, el, icon, appLogo, api, toast, setUnauthorizedHandler } from './core.js';
 import { t } from './i18n.js';
 import { renderAuth } from './auth.js';
 import { renderLanding } from './landing.js';
@@ -80,7 +80,7 @@ window.addEventListener('unhandledrejection', (e) => {
 async function boot() {
   const splash = el('div', 'splash');
   const logo = el('div', 'splash-logo');
-  logo.appendChild(icon('book'));
+  logo.appendChild(appLogo());
   splash.append(logo, el('span', 'spinner'));
   document.getElementById('app').replaceChildren(splash);
   setUnauthorizedHandler(() => { if (state.user) renderAuth(); });

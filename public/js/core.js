@@ -33,6 +33,14 @@ export const el = (tag, cls, text) => {
   return n;
 };
 
+/** El ícono de la app (el mismo de la pestaña y de la PWA). */
+export function appLogo() {
+  const img = el('img');
+  img.src = '/icon.svg';
+  img.alt = '';
+  return img;
+}
+
 export function btn(cls, { icon: ic, label, title, onClick } = {}) {
   const b = el('button', cls);
   b.type = 'button';

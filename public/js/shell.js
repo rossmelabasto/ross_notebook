@@ -1,6 +1,6 @@
 // shell.js — estructura de la app: barra lateral (materias + apuntes), pestañas y navegación móvil
 import {
-  state, el, icon, btn, api, toast, toastError, confirmModal, openModal, popMenu, field, input, setBtnBusy, fmtRelative, scopeName,
+  state, el, icon, appLogo, btn, api, toast, toastError, confirmModal, openModal, popMenu, field, input, setBtnBusy, fmtRelative, scopeName,
 } from './core.js';
 import { t } from './i18n.js';
 import { renderEditor, openNote, newNote } from './editor.js';
@@ -54,7 +54,7 @@ export function renderApp() {
   side.setAttribute('aria-label', t('nav.sidebar'));
   const brand = el('div', 'brand');
   const logo = el('span', 'brand-logo');
-  logo.appendChild(icon('book'));
+  logo.appendChild(appLogo());
   brand.append(logo, el('span', 'brand-name', 'Notebook'));
   const themeBtn = btn('btn-icon theme-btn', { icon: isDark() ? 'sun' : 'moon', title: t('appearance.toggle') });
   themeBtn.onclick = () => {

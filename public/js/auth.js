@@ -1,5 +1,5 @@
 // auth.js — pantalla de login y de configuración inicial
-import { state, el, icon, api, btn, field, input, setBtnBusy, toastError } from './core.js';
+import { state, el, appLogo, api, btn, field, input, setBtnBusy, toastError } from './core.js';
 import { t, langSwitcher } from './i18n.js';
 import { loadApp } from './shell.js';
 
@@ -14,7 +14,7 @@ export async function renderAuth({ fromLanding = false } = {}) {
   const card = el('form', 'auth-card');
   card.noValidate = true;
   const logo = el('div', 'auth-logo');
-  logo.appendChild(icon('book'));
+  logo.appendChild(appLogo());
   card.append(
     logo,
     el('h1', null, needsSetup ? t('auth.setupTitle') : 'Notebook'),

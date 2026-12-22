@@ -1,5 +1,5 @@
 // landing.js — página pública (sin sesión): qué es, capturas, funciones, open source y enlaces
-import { el, icon, btn } from './core.js';
+import { el, icon, appLogo, btn } from './core.js';
 import { t, getLang, setLang } from './i18n.js';
 import { isDark, toggleTheme } from './theme.js';
 import { renderAuth } from './auth.js';
@@ -30,7 +30,7 @@ export async function renderLanding() {
   const brand = el('a', 'l-brand');
   brand.href = '/';
   const logo = el('span', 'brand-logo');
-  logo.appendChild(icon('book'));
+  logo.appendChild(appLogo());
   brand.append(logo, el('span', null, 'Notebook'));
   const right = el('div', 'l-nav-right');
   const gh = link('l-icon-link', REPO_URL, [icon('github')]);
