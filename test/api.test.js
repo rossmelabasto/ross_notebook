@@ -208,7 +208,11 @@ test('borrar apunte limpia mensajes, vectores, FTS y archivos', async () => {
   const files = app.db.prepare('SELECT stored_path FROM images WHERE note_id = ?').all(noteId).map((r) => r.stored_path);
   assert.equal((await admin.del(`/api/notes/${noteId}`)).status, 200);
   const c = (sql) => app.db.prepare(sql).get().c;
+  // en la papelera: la IA ya no lo ve, pero los mensajes y archivos siguen para poder recuperarlo
   assert.equal(c('SELECT COUNT(*) c FROM chunks'), 0);
+  assert.ok(c('SELECT COUNT(*) c FROM messages_fts') > 0);
+  for (const f of files) assert.equal(existsSync(f), true);
+  assert.equal((await admin.del(`/api/trash/${noteId}`)).status, 200);
   assert.equal(c('SELECT COUNT(*) c FROM vec_chunks'), 0);
   assert.equal(c('SELECT COUNT(*) c FROM chunks_fts'), 0);
   assert.equal(c('SELECT COUNT(*) c FROM messages_fts'), 0);

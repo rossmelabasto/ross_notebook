@@ -4,10 +4,11 @@ import AdmZip from 'adm-zip';
 import { existsSync } from 'node:fs';
 import { db, tx } from '../lib/db.js';
 import { fail, intParam, limiter, requireAuth } from '../lib/http.js';
-import { noteFiles, unlinkQuiet } from '../lib/media.js';
+import { unlinkQuiet } from '../lib/media.js';
 import { scheduleIndex } from '../lib/jobs.js';
 import { noteToMarkdown, safeFileName } from '../lib/export.js';
 import { checkDemo } from '../lib/demo.js';
+import { TRASH_DAYS, purgeNotes, restoreNote, trashNotes } from '../lib/trash.js';
 
 export const router = Router();
 router.use(requireAuth);
@@ -16,7 +17,7 @@ router.use(requireAuth);
 
 export function ownNote(userId, id) {
   const note = db
-    .prepare('SELECT id, title, subject_id, orphaned, embedded, created_at, updated_at FROM notes WHERE id = ? AND user_id = ?')
+    .prepare('SELECT id, title, subject_id, orphaned, embedded, pinned, created_at, updated_at FROM notes WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
     .get(intParam(id), userId);
   if (!note) fail(404, 'note_not_found', 'Note not found');
   return note;
@@ -32,7 +33,7 @@ function subjectFromBody(userId, raw) {
 }
 
 export const MESSAGE_SELECT = `
-  SELECT m.id, m.kind, m.content, m.sender, m.starred, m.created_at,
+  SELECT m.id, m.kind, m.content, m.sender, m.starred, m.created_at, m.client_id,
          i.id AS image_id, i.filename, i.mime, i.status, i.ocr_text, i.description,
          a.id AS audio_id, a.status AS audio_status, a.transcript
     FROM messages m
@@ -50,16 +51,17 @@ router.get('/subjects', (req, res) => {
   const subjects = db
     .prepare(
       `SELECT s.id, s.name, s.created_at, COUNT(n.id) AS note_count
-         FROM subjects s LEFT JOIN notes n ON n.subject_id = s.id
+         FROM subjects s LEFT JOIN notes n ON n.subject_id = s.id AND n.deleted_at IS NULL
         WHERE s.user_id = ? GROUP BY s.id ORDER BY s.name COLLATE NOCASE`
     )
     .all(req.user.id);
   const c = (sql) => db.prepare(sql).get(req.user.id).c;
   res.json({
     subjects,
-    generalCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND subject_id IS NULL AND orphaned = 0'),
-    orphanedCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND orphaned = 1'),
-    totalCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ?'),
+    generalCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND subject_id IS NULL AND orphaned = 0 AND deleted_at IS NULL'),
+    orphanedCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND orphaned = 1 AND deleted_at IS NULL'),
+    totalCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND deleted_at IS NULL'),
+    trashCount: c('SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND deleted_at IS NOT NULL'),
   });
 });
 
@@ -99,18 +101,14 @@ router.delete('/subjects/:id', (req, res) => {
   if (!db.prepare('SELECT 1 FROM subjects WHERE id = ? AND user_id = ?').get(id, req.user.id)) {
     fail(404, 'subject_not_found', 'Subject not found');
   }
-  let files = [];
   tx(() => {
     if (deleteNotes) {
-      const ids = db.prepare('SELECT id FROM notes WHERE subject_id = ? AND user_id = ?').all(id, req.user.id);
-      for (const n of ids) files.push(...noteFiles(n.id));
-      db.prepare('DELETE FROM notes WHERE subject_id = ? AND user_id = ?').run(id, req.user.id);
-    } else {
-      db.prepare('UPDATE notes SET subject_id = NULL, orphaned = 1 WHERE subject_id = ? AND user_id = ?').run(id, req.user.id);
+      trashNotes(db.prepare('SELECT id FROM notes WHERE subject_id = ? AND user_id = ?').all(id, req.user.id).map((n) => n.id));
     }
+    // los de la papelera también quedan sin carpeta: si se recuperan, aparecen ahí
+    db.prepare('UPDATE notes SET subject_id = NULL, orphaned = 1 WHERE subject_id = ? AND user_id = ?').run(id, req.user.id);
     db.prepare('DELETE FROM subjects WHERE id = ? AND user_id = ?').run(id, req.user.id);
   });
-  files.forEach(unlinkQuiet);
   res.json({ ok: true, movedToUnfiled: !deleteNotes, deletedNotes: deleteNotes });
 });
 
@@ -119,13 +117,13 @@ router.delete('/subjects/:id', (req, res) => {
 router.get('/notes', (req, res) => {
   const { subject_id } = req.query;
   let sql = `
-    SELECT n.id, n.title, n.embedded, n.subject_id, n.orphaned, n.created_at, n.updated_at,
+    SELECT n.id, n.title, n.embedded, n.subject_id, n.orphaned, n.pinned, n.created_at, n.updated_at,
            (SELECT COUNT(*) FROM messages WHERE note_id = n.id) AS message_count,
            (SELECT COUNT(*) FROM messages WHERE note_id = n.id AND starred = 1) AS starred_count,
            lm.kind AS last_kind, substr(lm.content, 1, 120) AS snippet
       FROM notes n
       LEFT JOIN messages lm ON lm.id = (SELECT MAX(id) FROM messages WHERE note_id = n.id)
-     WHERE n.user_id = ?`;
+     WHERE n.user_id = ? AND n.deleted_at IS NULL`;
   const params = [req.user.id];
   if (subject_id === 'general') sql += ' AND n.subject_id IS NULL AND n.orphaned = 0';
   else if (subject_id === 'orphaned') sql += ' AND n.orphaned = 1';
@@ -133,7 +131,7 @@ router.get('/notes', (req, res) => {
     sql += ' AND n.subject_id = ?';
     params.push(intParam(subject_id, 'bad_subject'));
   }
-  sql += ' ORDER BY n.updated_at DESC';
+  sql += ' ORDER BY n.pinned DESC, n.updated_at DESC, n.id DESC';
   res.json({ notes: db.prepare(sql).all(...params) });
 });
 
@@ -164,6 +162,11 @@ router.post('/notes', limiter('notes', 30, 60_000), (req, res) => {
 
 router.put('/notes/:id', limiter('notes', 60, 60_000), (req, res) => {
   const old = ownNote(req.user.id, req.params.id);
+  if (typeof req.body?.pinned === 'boolean') {
+    db.prepare('UPDATE notes SET pinned = ? WHERE id = ?').run(req.body.pinned ? 1 : 0, old.id);
+    // fijar no es editar: no cambia la fecha del apunte
+    if (req.body.title === undefined && !('subject_id' in req.body)) return res.json({ ok: true });
+  }
   const title = req.body?.title !== undefined ? String(req.body.title).trim().slice(0, 200) : old.title;
   if (!title) fail(400, 'empty_title', 'Title cannot be empty');
   const subjectId = req.body && 'subject_id' in req.body ? subjectFromBody(req.user.id, req.body.subject_id) : old.subject_id;
@@ -178,10 +181,44 @@ router.put('/notes/:id', limiter('notes', 60, 60_000), (req, res) => {
 
 router.delete('/notes/:id', (req, res) => {
   const note = ownNote(req.user.id, req.params.id); // primero verificar que es suya
-  const files = noteFiles(note.id);
-  db.prepare('DELETE FROM notes WHERE id = ?').run(note.id); // cascada + triggers limpian vectores y FTS
-  files.forEach(unlinkQuiet);
+  tx(() => trashNotes([note.id]));
   res.json({ ok: true });
+});
+
+/* ---------- papelera ---------- */
+
+const trashedNote = (userId, id) => {
+  const n = db.prepare('SELECT id FROM notes WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL').get(intParam(id), userId);
+  if (!n) fail(404, 'note_not_found', 'Note not found');
+  return n.id;
+};
+
+router.get('/trash', (req, res) => {
+  const notes = db
+    .prepare(
+      `SELECT n.id, n.title, n.deleted_at, s.name AS subject,
+              (SELECT COUNT(*) FROM messages WHERE note_id = n.id) AS message_count
+         FROM notes n LEFT JOIN subjects s ON s.id = n.subject_id
+        WHERE n.user_id = ? AND n.deleted_at IS NOT NULL ORDER BY n.deleted_at DESC, n.id DESC`
+    )
+    .all(req.user.id);
+  res.json({ notes, days: TRASH_DAYS });
+});
+
+router.post('/trash/:id/restore', (req, res) => {
+  restoreNote(trashedNote(req.user.id, req.params.id));
+  res.json({ ok: true });
+});
+
+router.delete('/trash/:id', (req, res) => {
+  purgeNotes([trashedNote(req.user.id, req.params.id)]);
+  res.json({ ok: true });
+});
+
+router.delete('/trash', (req, res) => {
+  const ids = db.prepare('SELECT id FROM notes WHERE user_id = ? AND deleted_at IS NOT NULL').all(req.user.id).map((r) => r.id);
+  purgeNotes(ids);
+  res.json({ ok: true, deleted: ids.length });
 });
 
 /* ---------- mensajes ---------- */
@@ -189,13 +226,25 @@ router.delete('/notes/:id', (req, res) => {
 router.post('/notes/:id/messages', limiter('msg', 90, 60_000), (req, res) => {
   const note = ownNote(req.user.id, req.params.id);
   const raw = Array.isArray(req.body?.content) ? req.body.content : [req.body?.content];
-  const texts = raw.map((x) => String(x ?? '').trim()).filter((x) => x.length > 0 && x.length <= 100_000).slice(0, 500);
-  if (!texts.length) fail(400, 'empty_message', 'Empty or too long message');
+  // client_ids: un id por mensaje, puesto por el cliente. Si un envío se repite (se cortó la red y no se
+  // supo si llegó), el mensaje que ya existe se devuelve en vez de guardarse dos veces.
+  const rawIds = Array.isArray(req.body?.client_ids) ? req.body.client_ids : [];
+  const items = raw
+    .map((x, i) => ({ text: String(x ?? '').trim(), cid: typeof rawIds[i] === 'string' && /^[\w-]{8,64}$/.test(rawIds[i]) ? rawIds[i] : null }))
+    .filter((x) => x.text.length > 0 && x.text.length <= 100_000)
+    .slice(0, 500);
+  if (!items.length) fail(400, 'empty_message', 'Empty or too long message');
+  const findSent = db.prepare('SELECT id FROM messages WHERE user_id = ? AND client_id = ?');
+  const sent = items.map((x) => (x.cid ? findSent.get(req.user.id, x.cid)?.id : undefined));
+  if (sent.every((id) => id !== undefined)) {
+    return res.json({ ok: true, messages: db.prepare(`${MESSAGE_SELECT} WHERE m.id IN (${sent.map(() => '?').join(',')}) ORDER BY m.id`).all(...sent) });
+  }
+  const texts = items.map((x) => x.text);
   checkDemo(req.user, 'messages', texts.length);
   checkDemo(req.user, 'messageChars', Math.max(...texts.map((x) => x.length)));
   const ids = tx(() => {
-    const ins = db.prepare("INSERT INTO messages (note_id, user_id, kind, content) VALUES (?, ?, 'text', ?)");
-    const out = texts.map((t) => Number(ins.run(note.id, req.user.id, t).lastInsertRowid));
+    const ins = db.prepare("INSERT INTO messages (note_id, user_id, kind, content, client_id) VALUES (?, ?, 'text', ?, ?)");
+    const out = items.map((x, i) => sent[i] ?? Number(ins.run(note.id, req.user.id, x.text, x.cid).lastInsertRowid));
     touchNote(note.id);
     return out;
   });
@@ -206,7 +255,7 @@ router.post('/notes/:id/messages', limiter('msg', 90, 60_000), (req, res) => {
 
 function ownMessage(userId, id) {
   const msg = db
-    .prepare('SELECT m.* FROM messages m JOIN notes n ON n.id = m.note_id WHERE m.id = ? AND n.user_id = ?')
+    .prepare('SELECT m.* FROM messages m JOIN notes n ON n.id = m.note_id WHERE m.id = ? AND n.user_id = ? AND n.deleted_at IS NULL')
     .get(intParam(id), userId);
   if (!msg) fail(404, 'message_not_found', 'Message not found');
   return msg;
@@ -265,7 +314,7 @@ router.get('/export', limiter('export', 3, 10 * 60_000), (req, res) => {
   const notes = db
     .prepare(
       `SELECT n.*, s.name AS subject_name FROM notes n LEFT JOIN subjects s ON s.id = n.subject_id
-        WHERE n.user_id = ? ORDER BY n.id`
+        WHERE n.user_id = ? AND n.deleted_at IS NULL ORDER BY n.id`
     )
     .all(req.user.id);
   const used = new Set();

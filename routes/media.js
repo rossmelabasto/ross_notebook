@@ -23,6 +23,17 @@ const audioUpload = multer({
 const messagesByIds = (ids) =>
   ids.length ? db.prepare(`${MESSAGE_SELECT} WHERE m.id IN (${ids.map(() => '?').join(',')}) ORDER BY m.id`).all(...ids) : [];
 
+/** Envío repetido (se cortó la red y el cliente no supo si llegó): los mensajes que ya se guardaron, o [] */
+const clientId = (req) => (/^[\w-]{8,56}$/.test(req.body?.client_id || '') ? req.body.client_id : null);
+function alreadySent(userId, cid) {
+  if (!cid) return [];
+  const ids = db
+    .prepare('SELECT m.id FROM messages m JOIN json_each(?) j ON m.client_id = j.value WHERE m.user_id = ?')
+    .all(JSON.stringify(Array.from({ length: 10 }, (_, i) => `${cid}-${i}`)), userId)
+    .map((r) => r.id);
+  return messagesByIds(ids);
+}
+
 /* ---------- imágenes ---------- */
 
 function ownImage(userId, id) {
@@ -39,6 +50,9 @@ router.get('/images/:id/file', (req, res) => {
 router.post('/notes/:id/images', limiter('imgs', 40, 60_000), imageUpload.array('images', 10), (req, res) => {
   const note = ownNote(req.user.id, req.params.id);
   if (!req.files?.length) fail(400, 'no_files', 'No images received');
+  const cid = clientId(req);
+  const sent = alreadySent(req.user.id, cid);
+  if (sent.length) return res.json({ ok: true, rejected: 0, messages: sent });
   for (const f of req.files) checkDemo(req.user, 'imageBytes', f.size);
   spendDemo(req.user, 'images', req.files.length);
   const stored = [];
@@ -52,14 +66,14 @@ router.post('/notes/:id/images', limiter('imgs', 40, 60_000), imageUpload.array(
   const created = [];
   try {
     tx(() => {
-      for (const s of stored) {
+      for (const [i, s] of stored.entries()) {
         const imageId = Number(
           db.prepare("INSERT INTO images (note_id, user_id, filename, stored_path, mime, status) VALUES (?, ?, ?, ?, ?, 'pending')")
             .run(note.id, req.user.id, s.filename, s.stored, s.mime).lastInsertRowid
         );
         const msgId = Number(
-          db.prepare("INSERT INTO messages (note_id, user_id, kind, image_id) VALUES (?, ?, 'image', ?)")
-            .run(note.id, req.user.id, imageId).lastInsertRowid
+          db.prepare("INSERT INTO messages (note_id, user_id, kind, image_id, client_id) VALUES (?, ?, 'image', ?, ?)")
+            .run(note.id, req.user.id, imageId, cid && `${cid}-${i}`).lastInsertRowid
         );
         created.push({ imageId, msgId });
       }
@@ -107,6 +121,9 @@ router.get('/audios/:id/file', (req, res) => {
 router.post('/notes/:id/audio', limiter('audio', 20, 60_000), audioUpload.single('audio'), (req, res) => {
   const note = ownNote(req.user.id, req.params.id);
   if (!req.file) fail(400, 'no_files', 'No audio received');
+  const cid = clientId(req);
+  const sent = alreadySent(req.user.id, cid);
+  if (sent.length) return res.json({ ok: true, messages: sent });
   checkDemo(req.user, 'audioBytes', req.file.size);
   spendDemo(req.user, 'audio');
   const s = storeAudio(req.file.buffer);
@@ -120,8 +137,8 @@ router.post('/notes/:id/audio', limiter('audio', 20, 60_000), audioUpload.single
       );
       db.prepare("UPDATE notes SET updated_at = datetime('now') WHERE id = ?").run(note.id);
       const id = Number(
-        db.prepare("INSERT INTO messages (note_id, user_id, kind, audio_id) VALUES (?, ?, 'audio', ?)")
-          .run(note.id, req.user.id, audioId).lastInsertRowid
+        db.prepare("INSERT INTO messages (note_id, user_id, kind, audio_id, client_id) VALUES (?, ?, 'audio', ?, ?)")
+          .run(note.id, req.user.id, audioId, cid && `${cid}-0`).lastInsertRowid
       );
       queueAudio(audioId);
       return id;

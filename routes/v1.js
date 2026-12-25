@@ -77,7 +77,7 @@ router.get('/subjects', read, (req, res) => {
   const subjects = db
     .prepare(
       `SELECT s.name, COUNT(n.id) AS note_count
-         FROM subjects s LEFT JOIN notes n ON n.subject_id = s.id
+         FROM subjects s LEFT JOIN notes n ON n.subject_id = s.id AND n.deleted_at IS NULL
         WHERE s.user_id = ? GROUP BY s.id ORDER BY s.name COLLATE NOCASE`
     )
     .all(req.user.id);
@@ -92,7 +92,7 @@ router.get('/notes', read, (req, res) => {
     SELECT n.id, n.title, s.name AS subject, n.created_at, n.updated_at,
            (SELECT COUNT(*) FROM messages WHERE note_id = n.id) AS message_count
       FROM notes n LEFT JOIN subjects s ON s.id = n.subject_id
-     WHERE n.user_id = ?`;
+     WHERE n.user_id = ? AND n.deleted_at IS NULL`;
   const params = [req.user.id];
   if (subject !== undefined) {
     sql += ' AND n.subject_id = ?';

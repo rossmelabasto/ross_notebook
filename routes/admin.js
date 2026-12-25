@@ -73,7 +73,7 @@ router.get('/status', (req, res) => {
       notes: count('SELECT COUNT(*) AS c FROM notes'),
       messages: count('SELECT COUNT(*) AS c FROM messages'),
       chunks: count('SELECT COUNT(*) AS c FROM chunks'),
-      notIndexed: count('SELECT COUNT(*) AS c FROM notes WHERE embedded = 0'),
+      notIndexed: count('SELECT COUNT(*) AS c FROM notes WHERE embedded = 0 AND deleted_at IS NULL'),
       imagesPending: count("SELECT COUNT(*) AS c FROM images WHERE status = 'pending'"),
       audiosPending: count("SELECT COUNT(*) AS c FROM audios WHERE status = 'pending'"),
     },

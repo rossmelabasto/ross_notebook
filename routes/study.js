@@ -4,6 +4,7 @@ import { db } from '../lib/db.js';
 import { fail, intParam, limiter, requireAuth } from '../lib/http.js';
 import { createStudySet } from '../lib/study.js';
 import { spendDemo } from '../lib/demo.js';
+import { dueCards, GRADES, reviewCard, reviewsOf } from '../lib/review.js';
 
 export const router = Router();
 router.use(requireAuth);
@@ -11,7 +12,7 @@ router.use(requireAuth);
 function scopeFromBody(userId, body) {
   if (body?.note_id) {
     const id = intParam(body.note_id);
-    if (!db.prepare('SELECT 1 FROM notes WHERE id = ? AND user_id = ?').get(id, userId)) fail(404, 'note_not_found', 'Note not found');
+    if (!db.prepare('SELECT 1 FROM notes WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(id, userId)) fail(404, 'note_not_found', 'Note not found');
     return { noteId: id };
   }
   const s = body?.subject_id;
@@ -35,11 +36,23 @@ router.get('/study', (req, res) => {
   res.json({ sets });
 });
 
+// Tarjetas que toca repasar hoy, de todos los mazos
+router.get('/study/due', (req, res) => res.json(dueCards(req.user.id)));
+
 router.get('/study/:id', (req, res) => {
   const s = db.prepare('SELECT * FROM study_sets WHERE id = ? AND user_id = ?').get(intParam(req.params.id), req.user.id);
   if (!s) fail(404, 'study_not_found', 'Not found');
   const { data_json, ...rest } = s;
-  res.json({ set: { ...rest, data: JSON.parse(data_json) } });
+  res.json({ set: { ...rest, data: JSON.parse(data_json), reviews: reviewsOf(s.id) } });
+});
+
+router.post('/study/:id/review', limiter('review', 120, 60_000), (req, res) => {
+  const s = db.prepare("SELECT id, data_json FROM study_sets WHERE id = ? AND user_id = ? AND kind = 'flashcards'").get(intParam(req.params.id), req.user.id);
+  if (!s) fail(404, 'study_not_found', 'Not found');
+  const card = req.body?.card;
+  if (!Number.isInteger(card) || card < 0 || card >= JSON.parse(s.data_json).cards.length) fail(400, 'bad_card', 'Invalid card');
+  if (!GRADES.includes(req.body?.grade)) fail(400, 'bad_grade', 'Invalid grade');
+  res.json({ ok: true, review: reviewCard(req.user.id, s.id, card, req.body.grade) });
 });
 
 router.post('/study', limiter('study', 6, 60_000), async (req, res) => {
