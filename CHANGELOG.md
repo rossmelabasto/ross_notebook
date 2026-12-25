@@ -9,6 +9,7 @@
 - **Study.** Flashcards ask how well you knew each one and come back when they are due (Leitner boxes); *Today's review* gathers the due cards of every deck. Shuffling is now uniform.
 - **Look.** Brand typeface for titles, better contrast, menus and dialogs as bottom sheets on phones, larger touch targets.
 - Fixed: a photo or voice note could land in another note if you switched while it was uploading; the open note did not refresh after changing it on another device.
+- The installed app picks up the current icon and the short name *Notebook*.
 - Migration v4 adds columns to `notes` and `messages` and the `card_reviews` table.
 
 ## 2026-12-25 — Access tokens and API v1
