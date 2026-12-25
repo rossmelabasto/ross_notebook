@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: access tokens and API v1
+## 2026-12-25 — Access tokens and API v1
 
 - *Account → Access tokens*: personal tokens with read or write scope and an expiry of 7 to 365 days. The value is shown once and only its SHA-256 is stored. Changing or resetting a password revokes every token of that account.
 - `/api/v1`: search, list, read and add notes with a token. Paginated, rate limited, and documented in [docs/API.md](docs/API.md). Session cookies do not work there, and tokens do not work anywhere else.
