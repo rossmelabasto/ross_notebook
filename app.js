@@ -25,7 +25,8 @@ function buildServiceWorker(vendor) {
   for (const f of files) hash.update(readFileSync(path.join(pub, f)));
   for (const rel of Object.values(vendor)) hash.update(readFileSync(path.join(ROOT, rel)));
   const core = ['/', ...files.slice(1).map((f) => `/${f}`), ...Object.keys(vendor).map((f) => `/vendor/${f}`)];
-  return source.replace("'notebook-__BUILD__'", `'notebook-${hash.digest('hex').slice(0, 12)}'`).replace('= __CORE__', `= ${JSON.stringify(core)}`);
+  const build = hash.digest('hex').slice(0, 12);
+  return source.replaceAll('__BUILD__', build).replace('= __CORE__', `= ${JSON.stringify(core)}`);
 }
 
 export function createApp() {

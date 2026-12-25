@@ -9,7 +9,12 @@ const BRAND_ORIGIN = 'https://brand.rossmel.com';
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    await c.addAll(CORE.map((u) => new Request(u, { cache: 'reload' })));
+    // ?v= evita que un proxy o CDN entregue un archivo de la versión anterior; se guarda con su dirección normal
+    await Promise.all(CORE.map(async (u) => {
+      const res = await fetch(`${u}?v=__BUILD__`, { cache: 'reload' });
+      if (!res.ok) throw new Error(`${u}: ${res.status}`);
+      await c.put(u, res);
+    }));
     // versiones anteriores a la 3 no saben pedir el cambio: se reemplazan en el acto
     if ((await caches.keys()).some((k) => /^notebook-v\d+$/.test(k))) await self.skipWaiting();
   })());
