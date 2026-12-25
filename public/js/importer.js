@@ -68,7 +68,7 @@ export function openImportModal() {
     if (useZip && !zip) return toast(t('import.needZip'), 'error');
     if (!useZip && !ta.value.trim()) return toast(t('import.needText'), 'error');
     setBtnBusy(ok, true);
-    const subject_id = state.subject === 'orphaned' ? null : state.subject;
+    const subject_id = typeof state.subject === 'number' ? state.subject : null;
     try {
       let r;
       if (useZip) {

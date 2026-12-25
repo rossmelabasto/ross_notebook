@@ -10,12 +10,10 @@ export async function startDemo(button) {
   try {
     const r = await api('/api/demo', { method: 'POST', body: { lang: getLang() }, noAuthRedirect: true });
     try { sessionStorage.setItem('nb_demo_welcome', '1'); } catch { /* ok */ }
-    const { loadApp, selectSubject } = await import('./shell.js');
+    const { loadApp } = await import('./shell.js');
     await loadApp();
     // abrir directo el apunte de ejemplo más completo (texto, foto de la pizarra, flashcards)
     if (r.openNote) {
-      const note = (await api('/api/notes?subject_id=all')).notes.find((n) => n.id === r.openNote);
-      if (note?.subject_id) await selectSubject(note.subject_id);
       const { openNote } = await import('./editor.js');
       await openNote(r.openNote);
     }

@@ -55,4 +55,14 @@ Short `429` rate limits are retried after the delay the API asks for. `EMBED_PRO
 
 ## Frontend
 
-Plain ES modules served as-is: `core` (DOM helpers, API, modals), `i18n`, `theme`, `shell` (layout, subjects, note list), `editor` (thread, composer with an outbox queue, voice recording), `ask`, `study`, `search`, `account`, `tokens`, `importer`, `landing`. Markdown answers are rendered with marked and sanitized with DOMPurify; everything else is built with `textContent`. A network-first service worker makes it installable and usable offline for the shell.
+Plain ES modules served as-is: `core` (DOM helpers, API, modals), `nav` (hash routes, Android Back through CloseWatcher), `store` (IndexedDB), `outbox` (durable sending), `trash`, `share`, `i18n`, `theme`, `shell` (layout, subjects, note list), `editor` (thread, composer with an outbox queue, voice recording), `ask`, `study`, `search`, `account`, `tokens`, `importer`, `landing`. Markdown answers are rendered with marked and sanitized with DOMPurify; everything else is built with `textContent`. 
+
+### Offline
+
+- **Shell.** `app.js` serves `/sw.js` with a file list and a hash of their contents. Any change produces a new cache that installs completely before replacing the old one, so versions never mix. It waits for the user to tap *Reload*.
+- **Reading.** Selected `GET` responses are copied to IndexedDB, keyed by user. The network always goes first; the copy is used only when it fails. Signing out clears it.
+- **Writing.** Text, images and audio go through an outbox in IndexedDB. Each message carries a `client_id` with a unique index per user, so resending after a lost response returns the stored message instead of a duplicate.
+
+### Trash and review
+
+Deleting a note sets `deleted_at` and drops its chunks; restoring it indexes it again; a job purges it after 30 days. `card_reviews` keeps one Leitner box and due date per card.

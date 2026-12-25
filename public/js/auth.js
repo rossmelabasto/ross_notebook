@@ -4,7 +4,7 @@ import { t, langSwitcher } from './i18n.js';
 import { loadApp } from './shell.js';
 
 export async function renderAuth({ fromLanding = false } = {}) {
-  Object.assign(state, { user: null, subjects: [], notes: [], current: null, chat: [], convos: [], convosLoaded: false, activeConvo: null, convoMsgs: [] });
+  Object.assign(state, { user: null, subject: 'all', subjects: [], notes: [], current: null, chat: [], convos: [], convosLoaded: false, activeConvo: null, convoMsgs: [] });
   let needsSetup = false;
   try {
     needsSetup = (await api('/api/bootstrap', { noAuthRedirect: true })).needsSetup;

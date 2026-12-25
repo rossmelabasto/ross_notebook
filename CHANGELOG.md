@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-25 — 2.1.0: works offline, trash, spaced review and a new look
+
+- **Offline.** The app opens without a connection and shows the notes kept on the device (the 30 most recent, plus any you opened). Text, photos and voice notes written offline wait in a durable outbox, survive closing the app and are sent once: every message carries a client id, so a resend never duplicates it. Creating a new note still needs a connection. Signing out erases the copies on the device.
+- **Installed app.** Back closes menus, dialogs and drawers before leaving a note; each note, *Ask* and *Study* has its own address; share text or photos from another app; shortcuts for new note, ask and study; updates install as a whole and wait for you to tap *Reload*.
+- **Trash.** Deleting a note moves it to the trash for 30 days, with *Undo*. Trashed notes are invisible to search, the AI and the API.
+- **Notes.** *All* view across subjects, pinned notes, a color per subject, Markdown in messages (code with a copy button, checklists you can tick), camera capture, and long threads that load their latest 150 messages first.
+- **Study.** Flashcards ask how well you knew each one and come back when they are due (Leitner boxes); *Today's review* gathers the due cards of every deck. Shuffling is now uniform.
+- **Look.** Brand typeface for titles, better contrast, menus and dialogs as bottom sheets on phones, larger touch targets.
+- Fixed: a photo or voice note could land in another note if you switched while it was uploading; the open note did not refresh after changing it on another device.
+- Migration v4 adds columns to `notes` and `messages` and the `card_reviews` table.
+
 ## 2026-12-25 — Access tokens and API v1
 
 - *Account → Access tokens*: personal tokens with read or write scope and an expiry of 7 to 365 days. The value is shown once and only its SHA-256 is stored. Changing or resetting a password revokes every token of that account.

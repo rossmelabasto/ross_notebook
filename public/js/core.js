@@ -1,5 +1,7 @@
 // core.js — estado global, helpers de DOM, iconos, API, toasts y modales
 import { t, errorText, locale } from './i18n.js';
+import { cacheGet, cachePut } from './store.js';
+import { onBack } from './nav.js';
 
 export const state = {
   user: null,
@@ -7,7 +9,9 @@ export const state = {
   generalCount: 0,
   orphanedCount: 0,
   totalCount: 0,
-  subject: null,       // null = General | 'orphaned' | id
+  trashCount: 0,
+  offline: false,      // lo que se ve viene de la copia del dispositivo
+  subject: 'all',      // 'all' = todos | null = General | 'orphaned' | id
   notes: [],
   current: null,       // apunte abierto { id, title, subject_id, messages[] }
   view: 'notes',       // 'notes' | 'chat' | 'study'
@@ -88,6 +92,10 @@ const ICONS = {
   square: '<rect x="5" y="5" width="14" height="14" rx="2" ry="2"/>',
   layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
   globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  pin: '<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24z"/>',
+  undo: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
   shuffle: '<polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/>',
@@ -123,17 +131,35 @@ export class ApiError extends Error {
   }
 }
 
+// lo que se puede volver a leer sin conexión
+const OFFLINE_OK = /^\/api\/(me|subjects|notes(\?[^/]*|\/\d+)?|study(\?[^/]*|\/\d+)?|convos(\/\d+)?)$/;
+export const cacheKey = (path) => (path === '/api/me' ? path : `${state.user?.username}|${path}`);
+
+function setOffline(v) {
+  if (state.offline === v) return;
+  state.offline = v;
+  document.documentElement.classList.toggle('is-offline', v);
+}
+
 /** fetch a la API: JSON por defecto, cabecera anti-CSRF, errores traducidos */
 export async function api(path, opts = {}) {
   const isForm = opts.body instanceof FormData;
   const headers = { 'X-NB': '1', ...(isForm || !opts.body ? {} : { 'Content-Type': 'application/json' }), ...opts.headers };
   const body = isForm || typeof opts.body === 'string' || opts.body === undefined ? opts.body : JSON.stringify(opts.body);
+  const reading = (!opts.method || opts.method === 'GET') && OFFLINE_OK.test(path);
   let res;
   try {
     res = await fetch(path, { ...opts, headers, body, credentials: 'same-origin' });
-  } catch {
+  } catch { /* sin red */ }
+  // 502-504 y 52x: el servidor está caído o reiniciando (lo contesta el proxy)
+  if (!res || (res.status >= 502 && res.status < 530)) {
+    if (reading) {
+      const saved = await cacheGet(cacheKey(path));
+      if (saved) { setOffline(true); return saved.data; }
+    }
     throw new ApiError(0, 'offline', t('err.offline'));
   }
+  setOffline(false);
   if (opts.raw) {
     if (!res.ok) throw new ApiError(res.status, 'http', `HTTP ${res.status}`);
     return res;
@@ -145,6 +171,7 @@ export async function api(path, opts = {}) {
     throw new ApiError(401, 'not_authenticated', t('err.not_authenticated'));
   }
   if (!res.ok) throw new ApiError(res.status, data?.code || 'http', errorText(data?.code, data?.error || `HTTP ${res.status}`));
+  if (reading) cachePut(cacheKey(path), data);
   return data;
 }
 
@@ -156,7 +183,7 @@ export async function apiStream(path, body, onEvent, signal) {
     body: JSON.stringify(body),
     credentials: 'same-origin',
     signal,
-  });
+  }).catch((e) => { throw e.name === 'AbortError' ? e : new ApiError(0, 'offline', t('err.offline')); });
   if (!res.ok) {
     let data = null;
     try { data = await res.json(); } catch { /* ok */ }
@@ -258,7 +285,8 @@ export function fmtRelative(iso) {
 
 /* ---------- toasts ---------- */
 
-export function toast(msg, kind = '', ic = '') {
+/** action: { label, onClick } agrega un botón (p. ej. Deshacer) y deja el aviso más tiempo */
+export function toast(msg, kind = '', ic = '', action = null) {
   const box = document.getElementById('toasts');
   const tEl = el('div', 'toast ' + kind);
   tEl.setAttribute('role', kind === 'error' ? 'alert' : 'status');
@@ -269,9 +297,11 @@ export function toast(msg, kind = '', ic = '') {
     cp.onclick = () => { copyText(msg); toast(t('common.copied'), 'ok'); };
     tEl.appendChild(cp);
   }
+  if (action) tEl.appendChild(btn('btn btn-sm toast-action', { label: action.label, onClick: () => { tEl.remove(); action.onClick(); } }));
   box.appendChild(tEl);
-  setTimeout(() => tEl.classList.add('out'), kind === 'error' ? 7000 : 3500);
-  setTimeout(() => tEl.remove(), kind === 'error' ? 7400 : 3900);
+  const ms = kind === 'error' || action ? 7000 : 3500;
+  setTimeout(() => tEl.classList.add('out'), ms);
+  setTimeout(() => tEl.remove(), ms + 400);
 }
 
 export const toastError = (e) => toast(e?.message || String(e), 'error');
@@ -296,7 +326,7 @@ export function openModal({ title, sub, wide = false, cls = '', onClose } = {}) 
   if (sub) modal.appendChild(el('p', 'sub', sub));
   const prevFocus = document.activeElement;
   const onKey = (e) => {
-    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     if (e.key === 'Tab') {
       const f = [...modal.querySelectorAll('button, input, textarea, select, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.offsetParent);
       if (!f.length) return;
@@ -308,11 +338,13 @@ export function openModal({ title, sub, wide = false, cls = '', onClose } = {}) 
   const close = (val) => {
     if (closed) return;
     closed = true;
+    release();
     back.remove();
     document.removeEventListener('keydown', onKey, true);
     prevFocus?.focus?.({ preventScroll: true });
     onClose?.(val);
   };
+  const release = onBack(() => close());
   document.addEventListener('keydown', onKey, true);
   back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
   back.appendChild(modal);
@@ -378,7 +410,7 @@ export function promptModal({ title, label, value = '', confirmLabel, type = 'te
 
 /** Menú contextual flotante anclado a un botón */
 export function popMenu(anchor, items) {
-  document.querySelector('.pop-menu')?.remove();
+  document.querySelector('.pop-menu')?._close();
   const menu = el('div', 'pop-menu');
   menu.setAttribute('role', 'menu');
   for (const it of items) {
@@ -386,22 +418,36 @@ export function popMenu(anchor, items) {
     if (it === '-') { menu.appendChild(el('div', 'pop-sep')); continue; }
     const b = btn('pop-item' + (it.danger ? ' danger' : ''), { icon: it.icon, label: it.label });
     b.setAttribute('role', 'menuitem');
-    b.onclick = (e) => { e.stopPropagation(); menu.remove(); it.onClick(); };
+    b.onclick = (e) => { e.stopPropagation(); close(); it.onClick(); };
     menu.appendChild(b);
   }
-  document.body.appendChild(menu);
+  const shade = el('div', 'pop-shade'); // solo se ve en el celular, donde el menú sale desde abajo
+  document.body.append(shade, menu);
+  const outside = (e) => { if (!menu.contains(e.target)) { e.preventDefault(); close(); } };
+  const release = onBack(() => close());
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    release();
+    menu.remove();
+    document.removeEventListener('pointerdown', outside, true);
+    // el velo se va después: recibe el clic que sigue a este toque para que no active lo de abajo
+    setTimeout(() => shade.remove(), 60);
+  };
+  menu._close = close;
   const r = anchor.getBoundingClientRect();
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   menu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
   menu.style.top = (r.bottom + h + 8 > window.innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
   setTimeout(() => {
-    const off = (e) => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('mousedown', off, true); } };
-    document.addEventListener('mousedown', off, true);
+    if (closed) return;
+    document.addEventListener('pointerdown', outside, true);
     menu.querySelector('button')?.focus();
   }, 0);
   menu.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { menu.remove(); anchor.focus(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); anchor.focus(); }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const f = [...menu.querySelectorAll('button')];
@@ -410,6 +456,13 @@ export function popMenu(anchor, items) {
     }
   });
   return menu;
+}
+
+/** Color estable por materia (paleta de marca): ayuda a reconocerla en cualquier lista */
+export function subjectDot(id) {
+  const d = el('span', 'subj-dot');
+  if (typeof id === 'number') d.dataset.c = id % 8;
+  return d;
 }
 
 /** Nombre de la materia/alcance para mostrar */

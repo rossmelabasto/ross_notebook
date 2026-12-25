@@ -1,8 +1,9 @@
 // search.js — búsqueda global (Ctrl+K): palabras exactas en todos los apuntes, con salto al mensaje
-import { el, icon, api, fmtDate, debounce } from './core.js';
+import { el, icon, btn, api, fmtDate, debounce } from './core.js';
 import { t } from './i18n.js';
 import { openNote } from './editor.js';
 import { switchView } from './shell.js';
+import { onBack } from './nav.js';
 
 let lastQuery = '';
 
@@ -18,7 +19,7 @@ export function openSearch() {
   inp.placeholder = t('search.placeholder');
   inp.value = lastQuery;
   inp.setAttribute('aria-controls', 'palette-results');
-  bar.append(icon('search'), inp, el('kbd', null, 'Esc'));
+  bar.append(icon('search'), inp, el('kbd', null, 'Esc'), btn('btn-icon mobile-only', { icon: 'x', title: t('common.close'), onClick: () => close() }));
   const results = el('div', 'palette-results');
   results.id = 'palette-results';
   results.setAttribute('role', 'listbox');
@@ -33,7 +34,9 @@ export function openSearch() {
 
   let items = [];
   let sel = 0;
+  const release = onBack(() => close());
   const close = () => {
+    release();
     back.remove();
     document.removeEventListener('keydown', onKey, true);
   };
@@ -63,8 +66,8 @@ export function openSearch() {
         head.appendChild(el('span', 'pi-date', fmtDate(res.createdAt)));
         const snip = el('div', 'pi-snip');
         if (res.sender) snip.appendChild(el('b', null, res.sender + ': '));
-        if (res.kind === 'image') snip.appendChild(document.createTextNode('🖼 '));
-        if (res.kind === 'audio') snip.appendChild(document.createTextNode('🎤 '));
+        if (res.kind === 'image') snip.appendChild(icon('image'));
+        if (res.kind === 'audio') snip.appendChild(icon('mic'));
         // \u0001...\u0002 marcan las coincidencias (el servidor no manda HTML)
         for (const [i, part] of res.snippet.split(/[\u0001\u0002]/).entries()) {
           snip.appendChild(i % 2 ? el('mark', null, part) : document.createTextNode(part));

@@ -4,7 +4,7 @@ import { t, getLang } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 import { menuButton } from './shell.js';
 
-const ui = { scope: null, kind: 'flashcards', topic: '', sets: [], open: null, loading: false };
+const ui = { scope: null, kind: 'flashcards', topic: '', sets: [], due: null, open: null, loading: false };
 
 /** Abre la vista de estudio con un alcance ya elegido (desde un apunte o una materia) */
 export function presetScope(scope) {
@@ -22,7 +22,7 @@ const KINDS = [
 
 function scopeLabel(scope) {
   if (!scope) return t('subj.all');
-  if (scope.noteId) return '📄 ' + (state.notes.find((n) => n.id === scope.noteId)?.title || state.current?.title || t('study.thisNote'));
+  if (scope.noteId) return (state.notes.find((n) => n.id === scope.noteId)?.title || state.current?.title || t('study.thisNote'));
   if (scope.subject === 'general') return t('subj.general');
   if (scope.subject === 'orphaned') return t('subj.unfiled');
   return state.subjects.find((s) => s.id === scope.subject)?.name || '?';
@@ -30,7 +30,7 @@ function scopeLabel(scope) {
 
 export async function renderStudy() {
   const view = state.els.studyView;
-  if (ui.scope === null) ui.scope = state.current ? { noteId: state.current.id } : state.subject !== null ? { subject: state.subject } : {};
+  if (ui.scope === null) ui.scope = state.current ? { noteId: state.current.id } : state.subject === 'all' ? {} : { subject: state.subject ?? 'general' };
   view.replaceChildren();
   const wrap = el('div', 'study-wrap');
   const head = el('div', 'view-head');
@@ -42,6 +42,8 @@ export async function renderStudy() {
     view.appendChild(wrap);
     return;
   }
+
+  if (ui.due?.total) wrap.appendChild(dueCard());
 
   /* generador */
   const gen = el('div', 'study-gen card');
@@ -62,7 +64,7 @@ export async function renderStudy() {
   const opts = [['all', t('subj.all')], ['general', t('subj.general')]];
   if (state.orphanedCount) opts.push(['orphaned', t('subj.unfiled')]);
   for (const s of state.subjects) opts.push([`s:${s.id}`, s.name]);
-  if (state.current) opts.unshift([`n:${state.current.id}`, '📄 ' + state.current.title]);
+  if (state.current) opts.unshift([`n:${state.current.id}`, `${t('study.thisNote')}: ${state.current.title}`]);
   if (ui.scope?.noteId && !opts.some(([v]) => v === `n:${ui.scope.noteId}`)) opts.unshift([`n:${ui.scope.noteId}`, scopeLabel(ui.scope)]);
   for (const [v, label] of opts) {
     const o = el('option', null, label);
@@ -112,8 +114,10 @@ export async function renderStudy() {
 async function loadSets() {
   const q = ui.scope?.noteId ? `?note_id=${ui.scope.noteId}` : typeof ui.scope?.subject === 'number' ? `?subject_id=${ui.scope.subject}` : '';
   try {
-    ui.sets = (await api('/api/study' + q)).sets;
     ui.loaded = true;
+    const [sets, due] = await Promise.all([api('/api/study' + q), api('/api/study/due').catch(() => null)]);
+    ui.sets = sets.sets;
+    ui.due = due;
   } catch (e) { toastError(e); }
   renderStudy();
 }
@@ -186,7 +190,7 @@ function viewer(set) {
   const box = el('div', 'study-viewer card');
   const top = el('div', 'viewer-top');
   top.append(
-    btn('btn btn-sm', { icon: 'chevronLeft', label: t('common.back'), onClick: () => { ui.open = null; renderStudy(); } }),
+    btn('btn btn-sm', { icon: 'chevronLeft', label: t('common.back'), onClick: () => { ui.open = null; ui.loaded = false; renderStudy(); } }),
     el('div', 'viewer-title', set.title)
   );
   box.appendChild(top);
@@ -195,15 +199,49 @@ function viewer(set) {
     const md = el('div', 'md summary-md');
     md.appendChild(renderMarkdown(set.data.markdown));
     box.appendChild(md);
-  } else if (set.kind === 'flashcards') box.appendChild(flashcards(set.data.cards));
+  } else if (set.kind === 'due') box.appendChild(flashcards(set.cards));
+  else if (set.kind === 'flashcards') box.appendChild(deck(set));
   else if (set.kind === 'quiz') box.appendChild(quiz(set.data.questions));
   return box;
 }
 
+/** Aviso arriba de todo: lo que toca repasar hoy, de cualquier mazo */
+function dueCard() {
+  const box = el('div', 'due-card card');
+  const txt = el('div', 'due-txt');
+  txt.append(el('div', 'due-n', String(ui.due.total)), el('div', null, t('study.dueToday')));
+  box.append(txt, btn('btn btn-primary', {
+    icon: 'layers', label: t('study.reviewNow'),
+    onClick: () => { ui.open = { kind: 'due', title: t('study.dueTitle'), data: {}, cards: ui.due.cards }; renderStudy(); },
+  }));
+  return box;
+}
+
+/** Fisher-Yates: todas las combinaciones salen con la misma probabilidad */
+function shuffled(list) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function deck(set) {
+  const boxes = new Map((set.reviews || []).map((r) => [r.card, r]));
+  return flashcards(set.data.cards.map((c, i) => ({ ...c, setId: set.id, card: i, box: boxes.get(i)?.box ?? null })));
+}
+
+const GRADES = [['again', 'refresh'], ['hard', 'activity'], ['good', 'check']];
+
+/**
+ * Repaso con memoria: después de ver la respuesta dices cómo te fue y el servidor decide cuándo vuelve la tarjeta.
+ * Las que fallas reaparecen al final de esta misma vuelta.
+ */
 function flashcards(cards) {
-  let order = cards.map((_, i) => i);
+  let queue = [...cards];
   let i = 0;
-  const known = new Set();
+  const done = { again: 0, hard: 0, good: 0 };
   const wrap = el('div', 'fc-wrap');
   const card = btn('fc-card');
   card.setAttribute('aria-live', 'polite');
@@ -212,34 +250,64 @@ function flashcards(cards) {
   const back = el('div', 'fc-face fc-back');
   inner.append(front, back);
   card.appendChild(inner);
+  const bar = el('div', 'fc-progress');
+  const fill = el('div');
+  bar.appendChild(fill);
   const counter = el('div', 'fc-count');
   const nav = el('div', 'fc-nav');
-  const prev = btn('btn', { icon: 'chevronLeft', title: t('study.prev') });
-  const next = btn('btn', { icon: 'chevronRight', title: t('study.next') });
-  const know = btn('btn btn-sm', { icon: 'check', label: t('study.gotIt') });
-  const shuffle = btn('btn btn-sm', { icon: 'shuffle', label: t('study.shuffle') });
-  nav.append(prev, shuffle, know, next);
+  const grades = el('div', 'fc-grades');
+  const prev = btn('btn', { icon: 'chevronLeft', title: t('study.prev'), onClick: () => move(-1) });
+  const next = btn('btn', { icon: 'chevronRight', title: t('study.next'), onClick: () => move(1) });
+  const mix = btn('btn btn-sm', { icon: 'shuffle', label: t('study.shuffle'), onClick: () => { queue = shuffled(queue); i = 0; show(); } });
+  nav.append(prev, mix, next);
+  for (const [g, ic] of GRADES) grades.appendChild(btn(`btn grade-${g}`, { icon: ic, label: t(`study.${g}`), onClick: () => grade(g) }));
 
-  const show = () => {
-    const c = cards[order[i]];
-    card.classList.remove('flipped');
-    front.replaceChildren(el('span', 'fc-label', t('study.question')), el('div', 'fc-text', c.q));
-    back.replaceChildren(el('span', 'fc-label', t('study.answer')), el('div', 'fc-text', c.a));
-    counter.textContent = `${i + 1} / ${order.length} · ${t('study.known', { n: known.size })}`;
-    know.classList.toggle('on', known.has(order[i]));
+  const flip = (on) => {
+    card.classList.toggle('flipped', on);
+    front.inert = card.classList.contains('flipped');
+    back.inert = !front.inert;
+    grades.classList.toggle('ready', card.classList.contains('flipped'));
   };
-  card.onclick = () => card.classList.toggle('flipped');
-  prev.onclick = () => { i = (i - 1 + order.length) % order.length; show(); };
-  next.onclick = () => { i = (i + 1) % order.length; show(); };
-  know.onclick = () => { known.has(order[i]) ? known.delete(order[i]) : known.add(order[i]); next.onclick(); };
-  shuffle.onclick = () => { order = order.sort(() => Math.random() - 0.5); i = 0; show(); };
+  const show = () => {
+    const c = queue[i];
+    flip(false);
+    front.replaceChildren(el('span', 'fc-label', t('study.question')), el('div', 'fc-text', c.q));
+    // la respuesta cambia cuando la tarjeta ya giró: si no, se alcanza a ver la siguiente
+    setTimeout(() => back.replaceChildren(el('span', 'fc-label', t('study.answer')), el('div', 'fc-text', c.a)), card.isConnected ? 180 : 0);
+    counter.textContent = `${i + 1} / ${queue.length}${c.box ? ` · ${t('study.level', { n: c.box })}` : ''}`;
+    fill.style.width = `${(i / queue.length) * 100}%`;
+  };
+  const move = (d) => { i = (i + d + queue.length) % queue.length; show(); };
+  const finish = () => {
+    const end = el('div', 'fc-end');
+    const big = el('div', 'big-ic');
+    big.appendChild(icon('check'));
+    end.append(big, el('div', 'no-note-title', t('study.roundDone')), el('div', 'hint', t('study.roundSum', done)),
+      btn('btn', { icon: 'refresh', label: t('study.retry'), onClick: () => wrap.replaceWith(flashcards(cards)) }));
+    wrap.replaceChildren(end);
+  };
+  const grade = async (g) => {
+    if (!card.classList.contains('flipped')) return flip(true);
+    const c = queue[i];
+    done[g] += 1;
+    if (g === 'again') queue.push(c);
+    i += 1;
+    if (i >= queue.length) finish();
+    else show();
+    try {
+      c.box = (await api(`/api/study/${c.setId}/review`, { method: 'POST', body: { card: c.card, grade: g } })).review.box;
+    } catch (e) { toastError(e); }
+  };
+  card.onclick = () => flip(!card.classList.contains('flipped'));
   wrap.tabIndex = 0;
   wrap.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowRight') next.onclick();
-    if (e.key === 'ArrowLeft') prev.onclick();
-    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); card.onclick(); }
+    if (e.key === 'ArrowRight') move(1);
+    else if (e.key === 'ArrowLeft') move(-1);
+    else if ('123'.includes(e.key)) grade(GRADES[Number(e.key) - 1][0]);
+    else if ((e.key === ' ' || e.key === 'Enter') && (e.target === wrap || e.target === card)) { e.preventDefault(); card.onclick(); }
   });
-  wrap.append(counter, card, nav, el('div', 'hint center', t('study.fcHint')));
+  const fine = window.matchMedia('(pointer: fine)').matches;
+  wrap.append(bar, counter, card, grades, nav, el('div', 'hint center', t(fine ? 'study.fcHintKeys' : 'study.fcHint')));
   show();
   setTimeout(() => wrap.focus({ preventScroll: true }), 0);
   return wrap;
@@ -251,7 +319,7 @@ function quiz(questions) {
   const score = el('div', 'quiz-score');
   const update = () => {
     const right = [...answers].filter(([qi, a]) => questions[qi].answer === a).length;
-    score.textContent = t('study.score', { right, done: answers.size, total: questions.length });
+    score.textContent = answers.size ? t('study.score', { right, done: answers.size, total: questions.length }) : t('study.questions', { n: questions.length });
   };
   questions.forEach((q, qi) => {
     const box = el('div', 'quiz-q');

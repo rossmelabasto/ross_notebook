@@ -6,6 +6,7 @@ import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 import { jumpToSource } from './editor.js';
 import { menuButton } from './shell.js';
+import { onBack } from './nav.js';
 
 let abortCtl = null;
 
@@ -15,6 +16,8 @@ async function loadConvos() {
 }
 
 export async function renderChat() {
+  releaseConvos?.();
+  releaseConvos = null;
   const view = state.els.chatView;
   if (!state.convosLoaded) {
     try { await loadConvos(); } catch (e) { toastError(e); }
@@ -288,9 +291,12 @@ async function ask(question, thread, ui) {
 
 /* ---------- conversaciones ---------- */
 
+let releaseConvos = null;
 function toggleConvoDrawer(force) {
   const open = force !== undefined ? force : !document.querySelector('.convo-side')?.classList.contains('open');
   document.querySelector('.convo-side')?.classList.toggle('open', open);
+  if (open && !releaseConvos) releaseConvos = onBack(() => { releaseConvos = null; toggleConvoDrawer(false); });
+  else if (!open && releaseConvos) { releaseConvos(); releaseConvos = null; }
   document.querySelector('.convo-backdrop')?.classList.toggle('show', open);
 }
 

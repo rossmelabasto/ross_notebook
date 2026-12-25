@@ -18,10 +18,11 @@ Escribe, pega, sácale foto a la pizarra o graba una nota de voz. Después preg�
 
 ## Qué hace
 
-- **Un chat contigo mismo:** cada apunte es un hilo de texto, imágenes y notas de voz. Los mensajes aparecen al instante y se envían en orden en segundo plano, así que escribir nunca se traba, aunque la red esté lenta. Los borradores sobreviven a recargar.
+- **Un chat contigo mismo:** cada apunte es un hilo de texto, imágenes y notas de voz. Los mensajes aparecen al instante y se envían en orden en segundo plano, así que escribir nunca se traba. Con Markdown, código y listas que puedes marcar.
+- **Funciona sin conexión:** lee tus apuntes recientes y sigue escribiendo; textos, fotos y notas de voz salen una sola vez cuando vuelve la red. En Android también recibe lo que compartes desde otras apps.
 - **Pregúntale a tus apuntes:** la respuesta llega en vivo, usa **solo** tus apuntes y trae citas que te llevan al mensaje exacto. Las conversaciones recuerdan el contexto.
 - **Fotos y voz que se leen:** la IA transcribe las fotos de la pizarra y las notas de voz, así también se pueden buscar y preguntar.
-- **Estudiar:** resúmenes, flashcards y quizzes de opción múltiple de un apunte o una materia, opcionalmente enfocados en un tema.
+- **Estudiar:** resúmenes, flashcards y quizzes de opción múltiple de un apunte o una materia, opcionalmente enfocados en un tema. Las tarjetas vuelven cuando toca repasarlas.
 - **Búsqueda al instante:** `Ctrl+K` busca palabras en todos los apuntes (sin importar tildes), también dentro de fotos y audios.
 - **Importar WhatsApp:** trae el chat del grupo del curso (`.zip` con fotos y audios, o el `.txt` pegado).
 - **Tuyo:** corre en tu servidor con un solo archivo SQLite, varios usuarios aislados entre sí, exportación a Markdown/zip, se instala como app, tema claro/oscuro y en español/inglés.

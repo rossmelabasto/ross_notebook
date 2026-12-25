@@ -3,8 +3,9 @@ import { state, el, icon, appLogo, api, toast, setUnauthorizedHandler } from './
 import { t } from './i18n.js';
 import { renderAuth } from './auth.js';
 import { renderLanding } from './landing.js';
-import { loadApp, isMobile, renderApp, switchView } from './shell.js';
-import { toggleNoteSearch, newNote } from './editor.js';
+import { loadApp, isMobile, refreshAll, renderApp, switchView } from './shell.js';
+import { toggleNoteSearch, newNote, syncCurrent } from './editor.js';
+import { wipeDevice } from './store.js';
 import { openSearch } from './search.js';
 
 /* ---------- PWA ---------- */
@@ -23,22 +24,29 @@ export async function doInstall() {
 function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js').then((reg) => {
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdateToast(reg.waiting);
     // versión nueva lista → avisar con un botón para recargar
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateToast();
+        if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateToast(w);
       });
     });
+    // una app instalada puede quedar abierta días: se busca versión nueva al volver a ella
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
   }).catch(() => {});
 }
 
-function showUpdateToast() {
+function showUpdateToast(worker) {
   const box = document.getElementById('toasts');
+  if (box.querySelector('.toast.update')) return;
   const tEl = el('div', 'toast update');
   tEl.append(icon('refresh', 'toast-ic'), el('span', 'toast-msg', t('app.updated')));
   const b = el('button', 'btn btn-sm btn-primary', t('app.reload'));
-  b.onclick = () => location.reload();
+  b.onclick = () => {
+    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    worker.postMessage('update');
+  };
   tEl.appendChild(b);
   box.appendChild(tEl);
 }
@@ -63,6 +71,17 @@ window.addEventListener('resize', () => {
   if (m !== wasMobile && state.user) { wasMobile = m; renderApp(); }
 });
 
+/* ---------- volver a la app: traer lo que cambió en otro dispositivo ---------- */
+
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (!state.user) return;
+  if (Date.now() - hiddenAt > 20_000) await refreshAll().catch(() => {});
+  if (state.user) syncCurrent();
+});
+window.addEventListener('online', () => { if (state.user) refreshAll().then(syncCurrent).catch(() => {}); });
+
 /* ---------- errores no atrapados ---------- */
 
 window.addEventListener('error', (e) => {
@@ -83,12 +102,14 @@ async function boot() {
   logo.appendChild(appLogo());
   splash.append(logo, el('span', 'spinner'));
   document.getElementById('app').replaceChildren(splash);
-  setUnauthorizedHandler(() => { if (state.user) renderAuth(); });
+  // sesión vencida: se borran las copias de lectura, pero no lo que falta enviar
+  setUnauthorizedHandler(() => { if (state.user) { wipeDevice({ keepOutbox: true }); renderAuth(); } });
   registerSW();
   try {
     await api('/api/me', { noAuthRedirect: true });
     await loadApp();
-  } catch {
+  } catch (e) {
+    if (state.user) { toast(e.message, 'error'); return; }
     // sin sesión: la app instalada (PWA) va directo al login; en el navegador, la landing
     const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
     let needsSetup = false;

@@ -1,34 +1,47 @@
 // editor.js — el apunte abierto: hilo de mensajes (texto, imágenes, audios), compositor y búsqueda interna
 import {
   state, el, icon, btn, api, toast, toastError, confirmModal, popMenu, fmtDate, fmtTime, fmtDay, localDayKey,
-  setBtnBusy, copyText, scopeName,
+  setBtnBusy, copyText, scopeName, subjectDot, cacheKey,
 } from './core.js';
+import { cachePut } from './store.js';
+import { cameFromList, noteHash, onBack, setRoute, viewHash } from './nav.js';
+import { discardJob, enqueue, pendingJobs, retryJob, setOutboxListener, tempsOf } from './outbox.js';
+import { hasMarkdown, renderNoteMarkdown, toggleTask } from './markdown.js';
+import { restoreNote } from './trash.js';
 import { t } from './i18n.js';
 import {
   refreshNotes, refreshSubjects, renderNotes, renderSubjects, switchView, isMobile, menuButton, noteListItems,
-  patchNoteInList, toggleDrawer, selectSubject,
+  patchNoteInList, toggleDrawer, selectSubject, subjectOptions, refreshAll, rememberUi,
 } from './shell.js';
 
 let pendingTimer = null;
 
+// Un apunte puede tener miles de mensajes: se dibujan los últimos y el resto a pedido
+const PAGE = 150;
+
 /* ---------- abrir / crear / borrar ---------- */
 
-export async function openNote(id, { focusMessage = null, quote = null } = {}) {
-  if (state.view !== 'notes') switchView('notes');
+export async function openNote(id, { focusMessage = null, quote = null, replace = false } = {}) {
+  const fromList = state.view === 'notes' && !state.current;
   try {
     const r = await api('/api/notes/' + id);
     state.current = r.note;
+    setRoute(noteHash(id), { replace, fromList: fromList && !replace });
     state.noteSearch = { open: false, query: '', idx: 0, matches: 0 };
   } catch (e) {
+    if (replace) setRoute(viewHash('notes'), { replace: true });
     return toastError(e);
   }
+  if (state.view !== 'notes') switchView('notes');
+  rememberUi();
   renderEditor({ bottom: !focusMessage });
   renderNotes();
   if (focusMessage) setTimeout(() => focusMessageBubble(focusMessage, quote), 60);
 }
 
 export async function newNote() {
-  const subject_id = state.subject === 'orphaned' ? null : state.subject;
+  const subject_id = typeof state.subject === 'number' ? state.subject : null;
+  if (state.subject === 'orphaned') state.subject = 'all';
   try {
     const r = await api('/api/notes', { method: 'POST', body: { title: t('note.untitled'), subject_id } });
     await refreshNotes();
@@ -44,16 +57,34 @@ export async function newNote() {
 
 async function deleteNote() {
   if (!state.current) return;
-  if (!(await confirmModal({ title: t('note.deleteTitle'), message: t('note.deleteMsg', { title: state.current.title }) }))) return;
+  const { id } = state.current;
   try {
-    await api('/api/notes/' + state.current.id, { method: 'DELETE' });
-    state.current = null;
+    await api('/api/notes/' + id, { method: 'DELETE' });
+    closeNote();
+    await refreshAll();
+    // sin ventana de confirmación: va a la papelera y se deshace con un toque
+    toast(t('note.trashed'), '', 'trash', { label: t('common.undo'), onClick: () => restoreNote(id) });
+  } catch (e) { toastError(e); }
+}
+
+/** Vuelve a la lista. Si se llegó desde ella, usa Atrás para no dejar pasos repetidos en el historial. */
+function closeNote() {
+  const back = cameFromList();
+  state.current = null;
+  if (back) history.back();
+  else setRoute(viewHash('notes'), { replace: true });
+  renderEditor();
+  renderNotes();
+}
+
+async function togglePin(note) {
+  try {
+    const pinned = note.pinned ? 0 : 1;
+    await api('/api/notes/' + note.id, { method: 'PUT', body: { pinned: !!pinned } });
+    note.pinned = pinned;
     await refreshNotes();
-    await refreshSubjects();
-    renderSubjects();
     renderNotes();
-    renderEditor();
-    toast(t('note.deleted'), 'ok');
+    toast(t(pinned ? 'note.pinnedOk' : 'note.unpinnedOk'), 'ok', 'pin');
   } catch (e) { toastError(e); }
 }
 
@@ -71,6 +102,7 @@ export function renderEditor(opts = {}) {
   if (!view) return;
   clearTimeout(pendingTimer);
   view.replaceChildren();
+  state.els.root?.classList.toggle('note-open', !!state.current);
 
   if (!state.current) {
     view.appendChild(isMobile() ? mobileList() : emptyState());
@@ -82,7 +114,7 @@ export function renderEditor(opts = {}) {
   /* cabecera */
   const head = el('div', 'editor-head');
   const back = btn('btn-icon mobile-only', { icon: 'chevronLeft', title: t('common.back') });
-  back.onclick = () => { state.current = null; renderEditor(); renderNotes(); };
+  back.onclick = closeNote;
   const title = el('input', 'title-input');
   title.type = 'text';
   title.value = note.title;
@@ -105,6 +137,7 @@ export function renderEditor(opts = {}) {
   const more = btn('btn-icon', { icon: 'moreVertical', title: t('common.options') });
   more.onclick = () =>
     popMenu(more, [
+      { icon: 'pin', label: t(note.pinned ? 'note.unpin' : 'note.pin'), onClick: () => togglePin(note) },
       { icon: 'layers', label: t('study.fromNote'), onClick: () => { switchView('study'); import('./study.js').then((m) => m.presetScope({ noteId: note.id })); } },
       { icon: 'download', label: t('note.exportMd'), onClick: () => { location.href = `/api/notes/${note.id}/export`; } },
       '-',
@@ -129,6 +162,7 @@ export function renderEditor(opts = {}) {
   sel.onchange = async () => {
     try {
       await saveNoteMeta({ subject_id: sel.value === '' ? null : Number(sel.value) });
+      if (note.subject_id) dot.dataset.c = note.subject_id % 8; else delete dot.dataset.c;
       await refreshSubjects();
       renderSubjects();
       toast(t('note.movedTo', { name: scopeName(note.subject_id) }), 'ok');
@@ -136,7 +170,8 @@ export function renderEditor(opts = {}) {
   };
   const idx = el('span', 'index-badge' + (note.embedded ? ' ok' : ''));
   idx.append(icon(note.embedded ? 'check' : 'clock'), el('span', null, note.embedded ? t('note.indexed') : t('note.indexing')));
-  meta.append(icon('book', 'meta-ic'), sel, el('span', 'meta-date', `${t('note.created')} ${fmtDate(note.created_at)} · ${note.messages.length} ${t('note.msgs')}`), idx);
+  const dot = subjectDot(note.subject_id);
+  meta.append(dot, sel, el('span', 'meta-date', `${t('note.created')} ${fmtDate(note.created_at)} · ${note.messages.length} ${t('note.msgs')}`), idx);
   pane.appendChild(meta);
 
   /* búsqueda interna */
@@ -155,11 +190,13 @@ export function renderEditor(opts = {}) {
     if (!note.showStarred) ph.appendChild(el('div', 'hint', t('note.emptyHint')));
     thread.appendChild(ph);
   } else {
-    appendBubbles(thread, msgs);
+    note.hiddenCount = opts.all ? 0 : Math.max(0, msgs.length - PAGE);
+    if (note.hiddenCount) thread.appendChild(olderButton(thread, msgs));
+    appendBubbles(thread, msgs.slice(note.hiddenCount));
   }
   // mensajes que todavía se están enviando (si se redibujó el apunte en el medio)
   if (!note.showStarred) {
-    const temps = pendingTemps(note.id);
+    const temps = pendingJobs(note.id).flatMap(tempsOf);
     if (temps.length) {
       thread.querySelector('.thread-ph')?.remove();
       appendBubbles(thread, temps);
@@ -185,7 +222,7 @@ export function renderEditor(opts = {}) {
   }
 
   view.appendChild(pane);
-  if (state.noteSearch.open) setTimeout(runNoteSearch, 30);
+  setTimeout(() => state.noteSearch.open && runNoteSearch(), 30);
   if (opts.keepScroll !== undefined) requestAnimationFrame(() => { thread.scrollTop = opts.keepScroll; });
   else if (opts.bottom !== false) {
     // el navegador termina de medir burbujas e imágenes en varios frames: se insiste un poco
@@ -201,6 +238,29 @@ export function renderEditor(opts = {}) {
   schedulePendingPoll();
 }
 
+function olderButton(thread, msgs) {
+  const { current: note } = state;
+  const b = btn('btn btn-sm older-btn', { icon: 'chevronUp', label: t('note.loadOlder', { n: note.hiddenCount }) });
+  b.onclick = () => {
+    const from = Math.max(0, note.hiddenCount - PAGE);
+    const { frag, lastDay } = buildBubbles(msgs.slice(from, note.hiddenCount), '');
+    const nextSep = b.nextElementSibling;
+    if (nextSep?.classList.contains('day-sep') && nextSep.dataset.day === lastDay) nextSep.remove();
+    const fromEnd = thread.scrollHeight - thread.scrollTop;
+    b.after(frag);
+    note.hiddenCount = from;
+    if (from) b.lastChild.textContent = t('note.loadOlder', { n: from });
+    else b.remove();
+    thread.scrollTop = thread.scrollHeight - fromEnd; // lo que estabas leyendo no se mueve
+  };
+  return b;
+}
+
+/** Buscar o saltar a un mensaje necesita el hilo completo */
+function drawAll() {
+  if (state.current?.hiddenCount) renderEditor({ all: true, bottom: false });
+}
+
 function emptyState() {
   const empty = el('div', 'no-note');
   const big = el('div', 'big-ic');
@@ -214,48 +274,75 @@ function emptyState() {
 function mobileList() {
   const wrap = el('div', 'mobile-list');
   const head = el('div', 'view-head');
-  head.append(menuButton(), el('h2', null, t('nav.notes')), btn('btn btn-primary btn-sm', { icon: 'plus', label: t('note.newShort'), onClick: newNote }));
+  head.append(menuButton(), el('h2', null, t('nav.notes')));
   wrap.appendChild(head);
   const chips = el('div', 'chips');
   const mk = (id, label, count) => {
-    const c = btn('chip' + (state.subject === id ? ' active' : ''), { label: `${label} · ${count}` });
+    const c = btn('chip' + (state.subject === id ? ' active' : ''));
+    if (typeof id === 'number') c.appendChild(subjectDot(id));
+    c.append(el('span', null, label), el('span', 'chip-n', String(count)));
     c.onclick = () => selectSubject(id);
     return c;
   };
-  chips.appendChild(mk(null, t('subj.general'), state.generalCount));
-  if (state.orphanedCount) chips.appendChild(mk('orphaned', t('subj.unfiled'), state.orphanedCount));
-  for (const s of state.subjects) chips.appendChild(mk(s.id, s.name, s.note_count));
+  for (const o of subjectOptions()) chips.appendChild(mk(...o));
   wrap.appendChild(chips);
   const list = el('div', 'note-list big');
   list.appendChild(noteListItems((id) => openNote(id)));
   wrap.appendChild(list);
+  if (state.notes.length) wrap.appendChild(btn('btn btn-primary new-fab', { icon: 'plus', label: t('note.newShort'), onClick: newNote }));
   return wrap;
 }
 
 /* ---------- burbujas ---------- */
 
-function appendBubbles(thread, msgs, animateLast = false) {
+function buildBubbles(msgs, lastDay) {
   const frag = document.createDocumentFragment();
-  let lastDay = thread.dataset.lastDay || '';
   for (const m of msgs) {
     const day = localDayKey(m.created_at);
     if (day !== lastDay) {
       const sep = el('div', 'day-sep');
+      sep.dataset.day = day;
       sep.appendChild(el('span', null, fmtDay(m.created_at)));
       frag.appendChild(sep);
       lastDay = day;
     }
     frag.appendChild(renderBubble(m));
   }
+  return { frag, lastDay };
+}
+
+function appendBubbles(thread, msgs, animateLast = false) {
+  const { frag, lastDay } = buildBubbles(msgs, thread.dataset.lastDay || '');
   thread.dataset.lastDay = lastDay;
   if (animateLast && frag.lastChild?.classList) frag.lastChild.classList.add('pop');
   thread.appendChild(frag);
 }
 
 function renderBubble(m) {
+  if (m.temp && m.kind !== 'text') return tempMediaBubble(m);
   if (m.kind === 'image') return imageBubble(m);
   if (m.kind === 'audio') return audioBubble(m);
   return textBubble(m);
+}
+
+/** Foto o nota de voz que espera su turno para subir */
+function tempMediaBubble(m) {
+  const b = bubbleShell(m, m.kind);
+  if (m.kind === 'image') {
+    const img = el('img', 'thumb');
+    img.src = URL.createObjectURL(m.file);
+    img.onload = () => URL.revokeObjectURL(img.src);
+    img.alt = m.file.name;
+    const w = el('div', 'img-thumb-wrap');
+    w.appendChild(img);
+    b.appendChild(w);
+  } else {
+    const row = el('div', 'media-status');
+    row.append(icon('mic'), el('span', null, t('msg.audio')));
+    b.appendChild(row);
+  }
+  tempFooter(b, m);
+  return b;
 }
 
 function isOther(m) {
@@ -276,12 +363,11 @@ function bubbleShell(m, kind) {
 }
 
 function bubbleFooter(b, m, extraMenu = []) {
+  if (m.temp) return tempFooter(b, m);
   const foot = el('div', 'bubble-foot');
   if (m.starred) foot.appendChild(icon('star', 'star-mark'));
-  foot.appendChild(el('span', 'time', m.temp ? '' : fmtTime(m.created_at)));
-  if (m.temp) foot.appendChild(icon('clock', 'sending-ic'));
+  foot.appendChild(el('span', 'time', fmtTime(m.created_at)));
   b.appendChild(foot);
-  if (m.temp) return;
   const more = btn('btn-icon bubble-more', { icon: 'chevronDown', title: t('common.options') });
   more.onclick = (e) => {
     e.stopPropagation();
@@ -323,9 +409,37 @@ const bubbleText = (m) =>
 function textBubble(m) {
   const b = bubbleShell(m, 'text');
   b.dataset.text = (m.content || '').toLowerCase();
-  b.appendChild(linkify(m.content || ''));
+  b.appendChild(messageText(m));
   bubbleFooter(b, m, [{ icon: 'edit', label: t('common.edit'), onClick: () => editText(b, m) }]);
   return b;
+}
+
+/** Con formato si lo tiene; si no, texto simple */
+function messageText(m) {
+  if (!hasMarkdown(m.content || '')) return linkify(m.content || '');
+  const div = el('div', 'txt md');
+  div.appendChild(renderNoteMarkdown(m.content, { onToggle: (n) => (m.temp ? null : saveTask(m, n)) }));
+  for (const pre of div.querySelectorAll('pre')) {
+    const code = pre.textContent;
+    const wrap = el('div', 'code-wrap');
+    pre.replaceWith(wrap);
+    wrap.append(pre, btn('btn-icon code-copy', { icon: 'copy', title: t('common.copy'), onClick: () => { copyText(code); toast(t('common.copied'), 'ok'); } }));
+  }
+  return div;
+}
+
+async function saveTask(m, n) {
+  const before = m.content;
+  m.content = toggleTask(before, n);
+  replaceBubble(m); // se ve al instante; si falla, vuelve atrás
+  try {
+    Object.assign(m, (await api('/api/messages/' + m.id, { method: 'PUT', body: { content: m.content } })).message);
+    setIndexBadge(false);
+  } catch (e) {
+    m.content = before;
+    replaceBubble(m);
+    toastError(e);
+  }
 }
 
 /** Texto con enlaces clicables (sin innerHTML) */
@@ -446,8 +560,9 @@ function openLightbox(src, name) {
   open.href = src;
   open.target = '_blank';
   back.append(img, close, open);
-  const done = () => { back.remove(); document.removeEventListener('keydown', onKey, true); };
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } };
+  const done = () => { release(); back.remove(); document.removeEventListener('keydown', onKey, true); };
+  const release = onBack(() => done());
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); } };
   back.onclick = (e) => { if (e.target === back || e.target === img) done(); };
   close.onclick = done;
   document.addEventListener('keydown', onKey, true);
@@ -456,7 +571,19 @@ function openLightbox(src, name) {
 
 /* ---------- acciones sobre mensajes ---------- */
 
+/** Mantiene al día la copia de este dispositivo cuando cambia un mensaje (si no, sin conexión se vería lo viejo) */
+let copyTimer = null;
+function keepCopy() {
+  const note = state.current;
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => {
+    const { hiddenCount, showStarred, ...clean } = note;
+    cachePut(cacheKey('/api/notes/' + note.id), { note: clean });
+  }, 200);
+}
+
 function replaceBubble(m) {
+  if (!m.temp) keepCopy();
   const old = document.querySelector(`.thread .bubble[data-id="${m.id}"]`);
   if (old) keepBottom(() => old.replaceWith(renderBubble(m)));
 }
@@ -520,6 +647,7 @@ async function deleteMessage(m) {
   try {
     await api('/api/messages/' + m.id, { method: 'DELETE' });
     state.current.messages = state.current.messages.filter((x) => x.id !== m.id);
+    keepCopy();
     const node = document.querySelector(`.thread .bubble[data-id="${m.id}"]`);
     const prev = node?.previousElementSibling;
     const next = node?.nextElementSibling;
@@ -552,17 +680,6 @@ function noteTouched(noteId, msgs) {
   if (state.current?.id === noteId) setIndexBadge(false);
 }
 
-/** Agrega mensajes nuevos al hilo sin reconstruirlo (clave para apuntes de miles de mensajes) */
-function pushMessages(msgs) {
-  const thread = document.querySelector('.notes-view .thread');
-  if (!thread) return;
-  thread.querySelector('.thread-ph')?.remove();
-  state.current.messages.push(...msgs);
-  appendBubbles(thread, msgs, true);
-  scrollToEnd(thread);
-  noteTouched(state.current.id, msgs);
-}
-
 function scrollToEnd(thread, smooth = true) {
   const go = () => thread.scrollTo({ top: thread.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   requestAnimationFrame(() => { go(); requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; }); });
@@ -578,100 +695,60 @@ function keepBottom(fn) {
   if (stick) scrollToEnd(thread, false);
 }
 
-/* ---------- bandeja de salida: escribir y enviar sin esperar ---------- */
-// Cada mensaje aparece al instante (burbuja provisoria) y se manda en orden en segundo plano.
-// El campo de texto nunca se bloquea, nunca pierde el foco y nunca se pisa con texto viejo.
+/* ---------- bandeja de salida (la lógica está en outbox.js) ---------- */
 
-const outbox = [];
-let outboxBusy = false;
-let inflight = null;
+const threadEl = () => document.querySelector('.notes-view .thread');
+const tempNode = (tm) => document.querySelector(`.thread .bubble[data-id="${tm.id}"]`);
 
-/** Burbujas provisorias de una nota (para no perderlas si se redibuja el apunte) */
-function pendingTemps(noteId) {
-  return [inflight, ...outbox].filter((j) => j && j.noteId === noteId).flatMap((j) => j.temps);
-}
-let tempSeq = 0;
-
-function enqueue(noteId, content) {
-  const lines = Array.isArray(content) ? content : [content];
-  const temps = lines.map((c) => ({
-    id: `temp-${++tempSeq}`, kind: 'text', content: c, temp: true, created_at: new Date().toISOString(),
-  }));
-  if (state.current?.id === noteId) {
-    const thread = document.querySelector('.notes-view .thread');
-    if (thread) {
-      thread.querySelector('.thread-ph')?.remove();
-      appendBubbles(thread, temps, true);
-      scrollToEnd(thread, false);
+setOutboxListener({
+  added(job) {
+    const thread = threadEl();
+    if (state.current?.id !== job.noteId || !thread) return;
+    thread.querySelector('.thread-ph')?.remove();
+    appendBubbles(thread, tempsOf(job), true);
+    scrollToEnd(thread, false);
+  },
+  settled(job, msgs) {
+    const thread = threadEl();
+    if (state.current?.id === job.noteId && thread) {
+      keepBottom(() => {
+        const nodes = tempsOf(job).map(tempNode);
+        const have = new Set(state.current.messages.map((m) => m.id));
+        msgs.forEach((m, i) => {
+          if (have.has(m.id)) return nodes[i]?.remove(); // ya vino al recargar el apunte
+          if (nodes[i]) nodes[i].replaceWith(renderBubble(m));
+          else appendBubbles(thread, [m]);
+          state.current.messages.push(m);
+        });
+        nodes.slice(msgs.length).forEach((n) => n?.remove());
+      });
+      keepCopy();
     }
-  }
-  outbox.push({ noteId, content, temps });
-  pumpOutbox();
-}
-
-async function pumpOutbox() {
-  if (outboxBusy) return;
-  outboxBusy = true;
-  while (outbox.length) {
-    const job = outbox.shift();
-    inflight = job;
-    try {
-      const r = await api(`/api/notes/${job.noteId}/messages`, { method: 'POST', body: { content: job.content } });
-      settle(job, r.messages);
-    } catch (e) {
-      markFailed(job, e);
-    }
-    inflight = null;
-  }
-  outboxBusy = false;
-}
-
-function settle(job, msgs) {
-  const thread = document.querySelector('.notes-view .thread');
-  if (state.current?.id === job.noteId && thread) keepBottom(() => {
-    const nodes = job.temps.map((tm) => thread.querySelector(`.bubble[data-id="${tm.id}"]`));
-    const have = new Set(state.current.messages.map((m) => m.id));
-    msgs.forEach((m, i) => {
-      if (have.has(m.id)) return nodes[i]?.remove(); // ya vino al recargar el apunte
-      if (nodes[i]) nodes[i].replaceWith(renderBubble(m));
-      else appendBubbles(thread, [m]);
-      state.current.messages.push(m);
-    });
-    nodes.slice(msgs.length).forEach((n) => n?.remove());
-  });
-  noteTouched(job.noteId, msgs);
-}
-
-function markFailed(job, err) {
-  for (const tm of job.temps) {
-    const node = document.querySelector(`.thread .bubble[data-id="${tm.id}"]`);
-    if (!node) continue;
-    node.classList.remove('sending');
-    node.classList.add('failed');
-    node.querySelector('.bubble-foot')?.remove();
-    const foot = el('div', 'bubble-foot failed-foot');
-    foot.append(icon('x'), el('span', null, err?.code === 'offline' ? t('compose.offline') : t('compose.failed')));
-    const retry = btn('btn btn-sm', { icon: 'refresh', label: t('common.retry') });
-    retry.onclick = () => {
-      job.temps.forEach((x) => document.querySelector(`.thread .bubble[data-id="${x.id}"]`)?.remove());
-      enqueue(job.noteId, job.content);
-    };
-    const drop = btn('btn btn-sm', { label: t('compose.discard'), onClick: () => node.remove() });
-    foot.append(retry, drop);
-    node.appendChild(foot);
-    failedJobs.add(job);
-  }
-}
-
-// al volver la conexión se reintenta solo lo que falló por estar sin red
-const failedJobs = new Set();
-window.addEventListener('online', () => {
-  for (const job of failedJobs) {
-    failedJobs.delete(job);
-    job.temps.forEach((x) => document.querySelector(`.thread .bubble.failed[data-id="${x.id}"]`)?.remove());
-    enqueue(job.noteId, job.content);
-  }
+    if (msgs.length) noteTouched(job.noteId, msgs);
+    if (job.kind !== 'text') import('./demo.js').then((m) => m.refreshDemoBar());
+  },
+  changed(job) {
+    for (const tm of tempsOf(job)) tempNode(tm)?.replaceWith(renderBubble(tm));
+  },
 });
+
+/** Pie de un mensaje que todavía no salió: esperando conexión, o rechazado con el motivo */
+function tempFooter(b, m) {
+  const { job } = m;
+  const foot = el('div', 'bubble-foot' + (job.error ? ' failed-foot' : ''));
+  if (job.error) {
+    b.classList.remove('sending');
+    b.classList.add('failed');
+    foot.append(icon('x'), el('span', null, `${t('compose.failed')}: ${job.error}`));
+    foot.append(
+      btn('btn btn-sm', { icon: 'refresh', label: t('common.retry'), onClick: () => retryJob(job) }),
+      btn('btn btn-sm', { label: t('compose.discard'), onClick: () => { const nodes = tempsOf(job).map(tempNode); discardJob(job); nodes.forEach((n) => n?.remove()); } })
+    );
+  } else {
+    foot.append(el('span', null, job.waiting ? t('compose.waiting') : ''), icon('clock', 'sending-ic'));
+  }
+  b.appendChild(foot);
+}
 
 /* ---------- compositor ---------- */
 
@@ -701,14 +778,27 @@ function composer(pane, thread) {
   fileInput.multiple = true;
   fileInput.hidden = true;
   const attach = btn('btn-icon', { icon: 'image', title: t('compose.attach') });
-  attach.onclick = () => fileInput.click();
-  fileInput.onchange = () => {
-    const files = [...fileInput.files];
-    fileInput.value = '';
-    if (files.length) uploadImages(files, attach);
+  const camInput = el('input');
+  camInput.type = 'file';
+  camInput.accept = 'image/*';
+  camInput.setAttribute('capture', 'environment');
+  camInput.hidden = true;
+  attach.onclick = () => {
+    if (!isTouch()) return fileInput.click();
+    popMenu(attach, [
+      { icon: 'camera', label: t('compose.camera'), onClick: () => camInput.click() },
+      { icon: 'image', label: t('compose.gallery'), onClick: () => fileInput.click() },
+    ]);
   };
+  for (const inp of [fileInput, camInput]) {
+    inp.onchange = () => {
+      const files = [...inp.files];
+      inp.value = '';
+      if (files.length) uploadImages(noteId, files);
+    };
+  }
   const micBtn = btn('btn-icon mic-btn', { icon: 'mic', title: t('compose.record') });
-  micBtn.onclick = () => startRecording(row);
+  micBtn.onclick = () => startRecording(noteId, row);
   const sendBtn = btn('btn btn-primary send-btn', { icon: 'send', title: t('compose.send') });
 
   // Que tocar los botones NO le quite el foco al campo (en el celular cerraría el teclado
@@ -728,11 +818,9 @@ function composer(pane, thread) {
       row.classList.toggle('has-text', now);
     }
   };
-  let draftTimer;
   ta.addEventListener('input', () => {
     grow();
-    clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => saveDraft(noteId, ta.value), 250);
+    saveDraft(noteId, ta.value);
     splitChip.hidden = true;
   });
 
@@ -740,11 +828,10 @@ function composer(pane, thread) {
     const text = ta.value.trim();
     if (!text) return;
     ta.value = '';
-    clearTimeout(draftTimer);
     saveDraft(noteId, '');
     splitChip.hidden = true;
     grow();
-    enqueue(noteId, text);
+    enqueue(noteId, { texts: [text] });
     ta.focus({ preventScroll: true });
   };
   sendBtn.onclick = send;
@@ -766,7 +853,7 @@ function composer(pane, thread) {
     const items = [...(e.clipboardData?.items || [])].filter((i) => i.type.startsWith('image/'));
     if (items.length) {
       e.preventDefault();
-      uploadImages(items.map((i) => i.getAsFile()).filter(Boolean), attach);
+      uploadImages(noteId, items.map((i) => i.getAsFile()).filter(Boolean));
       return;
     }
     setTimeout(() => {
@@ -779,7 +866,7 @@ function composer(pane, thread) {
         saveDraft(noteId, '');
         splitChip.hidden = true;
         grow();
-        enqueue(noteId, lines);
+        enqueue(noteId, { texts: lines });
         ta.focus({ preventScroll: true });
       };
     }, 0);
@@ -801,11 +888,11 @@ function composer(pane, thread) {
     const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/'));
     if (!files.length) return;
     e.preventDefault();
-    uploadImages(files, attach);
+    uploadImages(noteId, files);
   });
 
   box.append(ta);
-  row.append(splitChip, attach, fileInput, box, micBtn, sendBtn);
+  row.append(splitChip, attach, fileInput, camInput, box, micBtn, sendBtn);
   requestAnimationFrame(() => {
     grow();
     if (!isTouch()) {
@@ -816,24 +903,15 @@ function composer(pane, thread) {
   return row;
 }
 
-async function uploadImages(files, attachBtn) {
+function uploadImages(noteId, files) {
   const list = files.filter((f) => /^image\/(jpeg|png|webp|gif)$/.test(f.type));
   if (!list.length) return toast(t('compose.imagesOnly'), 'error');
-  const fd = new FormData();
-  for (const f of list.slice(0, 10)) fd.append('images', f, f.name || 'image.png');
-  attachBtn?.classList.add('busy');
-  try {
-    const r = await api(`/api/notes/${state.current.id}/images`, { method: 'POST', body: fd });
-    pushMessages(r.messages);
-    toast(t('compose.imagesUploaded', { n: r.messages.length }), 'ok', 'image');
-    import('./demo.js').then((m) => m.refreshDemoBar());
-  } catch (e) { toastError(e); }
-  attachBtn?.classList.remove('busy');
+  for (let i = 0; i < list.length; i += 10) enqueue(noteId, { kind: 'images', files: list.slice(i, i + 10) });
 }
 
 /* ---------- notas de voz ---------- */
 
-async function startRecording(row) {
+async function startRecording(noteId, row) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast(t('voice.unsupported'), 'error');
   let stream;
   try {
@@ -875,13 +953,8 @@ async function startRecording(row) {
       if (!sendIt || !chunks.length) return;
       const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
       const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
-      const fd = new FormData();
-      fd.append('audio', blob, `voice.${ext}`);
-      try {
-        const r = await api(`/api/notes/${state.current.id}/audio`, { method: 'POST', body: fd });
-        pushMessages(r.messages);
-        import('./demo.js').then((m) => m.refreshDemoBar());
-      } catch (e) { toastError(e); }
+      // al apunte donde se empezó a grabar, aunque ahora se vea otro
+      enqueue(noteId, { kind: 'audio', files: [new File([blob], `voice.${ext}`, { type: blob.type })] });
     };
     rec.stop();
   };
@@ -900,6 +973,7 @@ function schedulePendingPoll() {
   if (!pending.length && note.embedded) return;
   pendingTimer = setTimeout(async () => {
     if (state.current !== note) return;
+    if (document.hidden) return; // al volver a la app se retoma
     try {
       const r = await api(`/api/notes/${note.id}/pending?ids=${pending.map((m) => m.id).join(',')}`);
       for (const m of r.messages) {
@@ -950,7 +1024,8 @@ export function toggleNoteSearch(force) {
   const bar = document.querySelector('.search-bar');
   if (bar) bar.hidden = !state.noteSearch.open;
   if (state.noteSearch.open) {
-    const inp = bar?.querySelector('input');
+    if (state.current.hiddenCount) { drawAll(); }
+    const inp = document.querySelector('.search-bar input');
     inp?.focus();
     inp?.select();
     runNoteSearch();
@@ -994,6 +1069,7 @@ function focusHit(matches) {
 /** Lleva al mensaje (desde la búsqueda global o una fuente del chat) y lo resalta */
 export function focusMessageBubble(ids, quote) {
   const list = Array.isArray(ids) ? ids : [ids];
+  if (!document.querySelector(`.thread .bubble[data-id="${list[0]}"]`)) drawAll();
   const bubbles = list.map((id) => document.querySelector(`.thread .bubble[data-id="${id}"]`)).filter(Boolean);
   if (!bubbles.length) return;
   let target = bubbles[0];
@@ -1015,4 +1091,19 @@ export async function jumpToSource(s) {
   if (state.current?.id !== s.noteId) await openNote(s.noteId, {});
   for (const m of state.current?.messages || []) if (m.id >= s.firstMsgId && m.id <= s.lastMsgId) ids.push(m.id);
   setTimeout(() => focusMessageBubble(ids, s.quotes?.[0]), 120);
+}
+
+/** Al volver a la app: si el apunte cambió en otro dispositivo, se actualiza sin perder el lugar ni lo que escribes */
+export async function syncCurrent() {
+  const note = state.current;
+  schedulePendingPoll();
+  if (!note || document.querySelector('.bubble.editing, .img-edit-ta, .rec-bar')) return;
+  let fresh;
+  try { fresh = (await api('/api/notes/' + note.id)).note; } catch { return; }
+  const sig = (n) => JSON.stringify([n.title, n.subject_id, n.messages]);
+  if (state.current !== note || state.offline || sig(fresh) === sig(note)) return;
+  const thread = threadEl();
+  const bottom = !thread || nearBottom(thread);
+  state.current = Object.assign(fresh, { showStarred: note.showStarred });
+  renderEditor(bottom ? { bottom: true } : { keepScroll: thread.scrollTop });
 }

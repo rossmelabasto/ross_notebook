@@ -7,6 +7,8 @@ import { renderApp } from './shell.js';
 import { renderAuth } from './auth.js';
 import { canInstall, doInstall } from './main.js';
 import { openTokens } from './tokens.js';
+import { wipeDevice } from './store.js';
+import { pendingJobs } from './outbox.js';
 import { ACCENTS, getTheme, getAccent, setTheme, setAccent } from './theme.js';
 
 export function openAccountMenu(anchor) {
@@ -29,7 +31,12 @@ export function openAccountMenu(anchor) {
 }
 
 async function logout() {
+  const pending = pendingJobs().length;
+  if (pending && !(await confirmModal({ title: t('account.logout'), message: t('account.logoutPending', { n: pending }), confirmLabel: t('account.logout'), iconName: 'logout' }))) return;
   try { await api('/api/logout', { method: 'POST', noAuthRedirect: true }); } catch { /* ok */ }
+  await wipeDevice();
+  state.user = null;
+  history.replaceState(null, '', '/');
   const { renderLanding } = await import('./landing.js');
   renderLanding();
 }

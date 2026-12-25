@@ -126,3 +126,13 @@ test('repaso espaciado: cajas, vencimientos y permisos', async () => {
   await ana.del(`/api/notes/${id}`);
   assert.equal((await ana.get('/api/study/due')).data.total, 0, 'lo de la papelera no se repasa');
 });
+
+test('el service worker sale completo: versión por contenido y todos los archivos existen', async () => {
+  const res = await fetch(app.base + '/sw.js');
+  const src = await res.text();
+  assert.match(src, /'notebook-[0-9a-f]{12}'/);
+  assert.equal(res.headers.get('cache-control'), 'no-cache');
+  const core = JSON.parse(/const CORE = (\[.*?\]);/.exec(src)[1]);
+  assert.ok(core.includes('/js/outbox.js') && core.length > 20);
+  for (const u of core) assert.equal((await fetch(app.base + u)).status, 200, u);
+});

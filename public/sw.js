@@ -1,37 +1,61 @@
-// sw.js — Notebook PWA: red primero (siempre la versión nueva) y caché como respaldo sin conexión
-const CACHE = 'notebook-v9';
-const CORE = [
-  '/', '/index.html', '/style.css', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/icon.svg',
-  '/js/main.js', '/js/core.js', '/js/i18n.js', '/js/shell.js', '/js/editor.js', '/js/ask.js', '/js/study.js',
-  '/js/search.js', '/js/account.js', '/js/tokens.js', '/js/importer.js', '/js/auth.js', '/js/markdown.js', '/js/theme.js', '/js/landing.js', '/js/demo.js', '/js/theme-boot.js',
-  '/vendor/marked.esm.js', '/vendor/purify.es.mjs',
-];
+// sw.js — Notebook sin conexión. El servidor completa __BUILD__ (huella de los archivos) y __CORE__ (qué guardar),
+// así cada versión se instala entera: nunca se mezclan archivos viejos con nuevos.
+const CACHE = 'notebook-__BUILD__';
+const CORE = __CORE__;
+const SHARE = 'notebook-share';       // lo que otra app comparte, hasta que elijas el apunte
+const BRAND = 'notebook-brand';       // fuentes y colores de marca (otro dominio)
+const BRAND_ORIGIN = 'https://brand.rossmel.com';
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    const c = await caches.open(CACHE);
+    await c.addAll(CORE.map((u) => new Request(u, { cache: 'reload' })));
+    // versiones anteriores a la 3 no saben pedir el cambio: se reemplazan en el acto
+    if ((await caches.keys()).some((k) => /^notebook-v\d+$/.test(k))) await self.skipWaiting();
+  })());
 });
+
+// la versión nueva espera a que toques "Recargar" (o a que cierres la app)
+self.addEventListener('message', (e) => { if (e.data === 'update') self.skipWaiting(); });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => ![CACHE, SHARE, BRAND].includes(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (url.origin !== location.origin || e.request.method !== 'GET') return;
-  if (url.pathname.startsWith('/api/')) return; // la API nunca se cachea (datos privados)
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(e.request).then((r) => r || caches.match('/index.html')))
-  );
+  if (url.origin === location.origin && url.pathname === '/share' && e.request.method === 'POST') return e.respondWith(receiveShare(e.request));
+  if (e.request.method !== 'GET') return;
+  if (url.origin === BRAND_ORIGIN) return e.respondWith(brand(e));
+  if (url.origin !== location.origin) return;
+  if (url.pathname.startsWith('/api/')) return; // datos privados: los guarda la app en IndexedDB y los borra al salir
+  if (e.request.mode === 'navigate') return e.respondWith(caches.match('/').then((r) => r || fetch(e.request)));
+  e.respondWith(caches.open(CACHE).then((c) => c.match(e.request)).then((r) => r || fetch(e.request)));
 });
+
+// lo guardado al instante; en segundo plano se busca si cambió
+async function brand(e) {
+  const c = await caches.open(BRAND);
+  const old = await c.match(e.request);
+  const fresh = fetch(e.request).then((res) => {
+    if (res.ok) c.put(e.request, res.clone());
+    return res;
+  });
+  if (!old) return fresh;
+  e.waitUntil(fresh.catch(() => {}));
+  return old;
+}
+
+async function receiveShare(request) {
+  const form = await request.formData();
+  const text = ['title', 'text', 'url'].map((k) => String(form.get(k) || '').trim()).filter(Boolean);
+  const files = form.getAll('images').filter((f) => f.size);
+  const c = await caches.open(SHARE);
+  await Promise.all(files.map((f, i) => c.put(`/shared/${i}`, new Response(f, { headers: { 'Content-Type': f.type, 'X-Name': encodeURIComponent(f.name) } }))));
+  await c.put('/shared/meta', new Response(JSON.stringify({ text: [...new Set(text)].join('\n'), files: files.length })));
+  return Response.redirect('/#/share', 303);
+}

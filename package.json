@@ -1,6 +1,6 @@
 {
   "name": "notebook",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Your notes as a chat with yourself, with AI memory: ask them, search them, study with flashcards. Self-hosted, free-tier AI.",
   "scripts": {
     "start": "node server.js",

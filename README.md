@@ -23,10 +23,11 @@ Write, paste, snap the whiteboard or record a voice note. Then ask your notes, s
 
 ## Features
 
-- **A chat with yourself.** Each note is a thread: text, images and voice notes. Messages appear instantly and are sent in order in the background, so typing never stalls — even on a slow connection. Drafts survive reloads.
+- **A chat with yourself.** Each note is a thread: text, images and voice notes. Messages appear instantly and are sent in order in the background, so typing never stalls. Markdown, code and checklists you can tick.
+- **Works offline.** Read your recent notes and keep writing without a connection; text, photos and voice notes are sent when it returns, once. Share to it from other apps on Android.
 - **Ask your notes.** Answers stream in and use **only** your notes, with clickable citations that jump to the exact message. Conversations remember context.
 - **Photos and voice become text.** The AI transcribes whiteboard photos and voice notes, so they are searchable and askable too.
-- **Study mode.** Generate summaries, flashcards and multiple-choice quizzes from a note or a whole subject, optionally focused on a topic.
+- **Study mode.** Generate summaries, flashcards and multiple-choice quizzes from a note or a whole subject, optionally focused on a topic. Flashcards come back when they are due (spaced repetition).
 - **Instant search.** `Ctrl+K` finds words across every note (accent-insensitive), including inside photos and audio.
 - **WhatsApp import.** Bring in a class group chat (`.zip` with photos and voice notes, or the pasted `.txt`).
 - **Yours.** Self-hosted, one SQLite file, multi-user with per-user isolation, Markdown/zip export, installable PWA, light/dark themes and Spanish/English UI.
@@ -37,11 +38,11 @@ Write, paste, snap the whiteboard or record a voice note. Then ask your notes, s
 <table>
   <tr>
     <td><img src="docs/screenshots/ask-dark.webp" alt="Asking a question with cited sources" /></td>
-    <td><img src="docs/screenshots/study-light.webp" alt="A quiz generated from the notes" /></td>
+    <td><img src="docs/screenshots/study-light.webp" alt="A flashcard with the answer and the three review buttons" /></td>
   </tr>
   <tr>
     <td align="center"><sub>Ask — answers with citations</sub></td>
-    <td align="center"><sub>Study — quiz from your notes</sub></td>
+    <td align="center"><sub>Study — flashcards with spaced review</sub></td>
   </tr>
 </table>
 
