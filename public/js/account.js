@@ -6,6 +6,7 @@ import { t, getLang, setLang } from './i18n.js';
 import { renderApp } from './shell.js';
 import { renderAuth } from './auth.js';
 import { canInstall, doInstall } from './main.js';
+import { openTokens } from './tokens.js';
 import { ACCENTS, getTheme, getAccent, setTheme, setAccent } from './theme.js';
 
 export function openAccountMenu(anchor) {
@@ -14,6 +15,7 @@ export function openAccountMenu(anchor) {
     { icon: 'droplet', label: t('appearance.title'), onClick: openAppearance },
     state.user.isDemo ? null : { icon: 'monitor', label: t('account.sessions'), onClick: openSessions },
     state.user.isDemo ? null : { icon: 'key', label: t('account.password'), onClick: openPassword },
+    { icon: 'link', label: t('tokens.title'), onClick: openTokens },
     { icon: 'download', label: t('account.export'), onClick: () => { location.href = '/api/export'; toast(t('account.exporting'), 'ok', 'download'); } },
     state.user.isAdmin ? { icon: 'users', label: t('account.users'), onClick: openUsers } : null,
     canInstall() ? { icon: 'download', label: t('account.install'), onClick: doInstall } : null,
@@ -129,7 +131,7 @@ function openPassword() {
     try {
       const r = await api('/api/me/password', { method: 'PUT', body: { current: cur.value, password: p1.value } });
       close();
-      toast(t('account.passwordChanged', { n: r.closedSessions }), 'ok');
+      toast(t('account.passwordChanged', { n: r.closedSessions, k: r.revokedTokens }), 'ok');
     } catch (e) { setBtnBusy(ok, false); toastError(e); }
   };
   cur.focus();
