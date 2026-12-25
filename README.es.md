@@ -25,6 +25,7 @@ Escribe, pega, sácale foto a la pizarra o graba una nota de voz. Después preg�
 - **Búsqueda al instante:** `Ctrl+K` busca palabras en todos los apuntes (sin importar tildes), también dentro de fotos y audios.
 - **Importar WhatsApp:** trae el chat del grupo del curso (`.zip` con fotos y audios, o el `.txt` pegado).
 - **Tuyo:** corre en tu servidor con un solo archivo SQLite, varios usuarios aislados entre sí, exportación a Markdown/zip, se instala como app, tema claro/oscuro y en español/inglés.
+- **Abierto a tus herramientas:** tokens de acceso con permiso de leer o agregar y una [API HTTP](docs/API.md) pequeña, para que un script o un asistente de IA use tus apuntes sin tu contraseña.
 - **Gratis:** pensado para los planes gratuitos de Groq (chat y voz) y Gemini (búsqueda por significado y lectura de imágenes). El panel de admin muestra la cuota gratis del día (exacta para Groq, estimada para Gemini).
 - **Demo pública (opcional):** con `DEMO_ENABLED=1` aparece *Probar la demo*: una cuenta temporal de 24 h con apuntes de ejemplo, flashcards y un quiz, con límites estrictos (pocas preguntas a la IA, archivos chicos, sin importar) y un tope diario global para no gastar la cuota de los usuarios reales.
 
@@ -34,7 +35,7 @@ Necesitas Node.js 24+, Linux o macOS (x64 o arm64: alcanza con una Raspberry Pi 
 
 ```bash
 git clone https://github.com/rossmelabasto/ross_notebook.git
-cd notebook
+cd ross_notebook
 npm ci --omit=dev
 cp .env.example .env      # pon GROQ_API_KEY, GEMINI_API_KEY y un SETUP_TOKEN al azar
 npm start                 # http://127.0.0.1:8094
@@ -48,7 +49,7 @@ El servidor solo escucha en `127.0.0.1`: publícalo con un proxy o túnel que po
 
 ```bash
 npm ci
-npm test       # 30 tests con base temporal e IA falsa (sin red)
+npm test       # 50 tests con base temporal e IA falsa (sin red)
 DATA_DIR=/tmp/nb EMBED_PROVIDER=fake CHAT_PROVIDER=fake SETUP_TOKEN=dev PORT=8394 node server.js
 ```
 

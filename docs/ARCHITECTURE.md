@@ -14,6 +14,7 @@ browser (PWA, ES modules) ──HTTPS──► reverse proxy / tunnel ──► 
 ## Data model
 
 - `users`, `sessions` (only the SHA-256 of the token), `subjects`, `notes`.
+- `api_tokens` (only the SHA-256 of the token): name, scopes, expiry and last use of each access token.
 - `messages` — the thread of a note. A message is `text`, `image` (→ `images`, with OCR text and description) or `audio` (→ `audios`, with transcript).
 - `chunks` + `vec_chunks` (sqlite-vec, partitioned by user) + `chunks_fts` — what the RAG searches.
 - `messages_fts` — kept in sync by triggers, powers the `Ctrl+K` search.
@@ -48,6 +49,10 @@ Schema changes are versioned migrations in `lib/db.js` (`PRAGMA user_version`).
 
 Short `429` rate limits are retried after the delay the API asks for. `EMBED_PROVIDER=fake` / `CHAT_PROVIDER=fake` give deterministic offline providers for tests and development.
 
+## API for other apps
+
+`routes/v1.js` is a separate router mounted before the app's own API. It authenticates only with `Authorization: Bearer`, which a browser never sends by itself, so it needs no CSRF check. The app's routes accept only the session cookie, so a token cannot create other tokens, export everything or change the password. See [API.md](API.md).
+
 ## Frontend
 
-Plain ES modules served as-is: `core` (DOM helpers, API, modals), `i18n`, `theme`, `shell` (layout, subjects, note list), `editor` (thread, composer with an outbox queue, voice recording), `ask`, `study`, `search`, `account`, `importer`, `landing`. Markdown answers are rendered with marked and sanitized with DOMPurify; everything else is built with `textContent`. A network-first service worker makes it installable and usable offline for the shell.
+Plain ES modules served as-is: `core` (DOM helpers, API, modals), `i18n`, `theme`, `shell` (layout, subjects, note list), `editor` (thread, composer with an outbox queue, voice recording), `ask`, `study`, `search`, `account`, `tokens`, `importer`, `landing`. Markdown answers are rendered with marked and sanitized with DOMPurify; everything else is built with `textContent`. A network-first service worker makes it installable and usable offline for the shell.

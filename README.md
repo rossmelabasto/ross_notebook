@@ -30,6 +30,7 @@ Write, paste, snap the whiteboard or record a voice note. Then ask your notes, s
 - **Instant search.** `Ctrl+K` finds words across every note (accent-insensitive), including inside photos and audio.
 - **WhatsApp import.** Bring in a class group chat (`.zip` with photos and voice notes, or the pasted `.txt`).
 - **Yours.** Self-hosted, one SQLite file, multi-user with per-user isolation, Markdown/zip export, installable PWA, light/dark themes and Spanish/English UI.
+- **Open to your tools.** Access tokens with read or write scope and a small [HTTP API](docs/API.md), so scripts and AI assistants can use your notes without your password.
 - **Free to run.** Designed around free tiers: Groq for chat and speech-to-text, Gemini for embeddings and image reading. The admin panel shows today's free quota (exact for Groq, estimated for Gemini).
 - **Public demo (optional).** `DEMO_ENABLED=1` adds a *Try the demo* button: a temporary 24-hour account with sample notes, flashcards and a quiz, with tight limits (a few AI questions, small files, no imports) and a global daily cap so visitors never eat the quota of real users.
 
@@ -72,7 +73,7 @@ Indexing is incremental: adding a message only re-embeds the last chunk. More de
 
 ```bash
 git clone https://github.com/rossmelabasto/ross_notebook.git
-cd notebook
+cd ross_notebook
 npm ci --omit=dev
 cp .env.example .env      # add GROQ_API_KEY, GEMINI_API_KEY and a random SETUP_TOKEN
 npm start                 # http://127.0.0.1:8094
@@ -114,6 +115,7 @@ All options with comments are in [`.env.example`](.env.example). Changing the em
 
 - Every query is scoped to the signed-in user; admins manage accounts but **cannot read other users' notes**.
 - Passwords hashed with scrypt; session tokens are random and stored only as SHA-256; sliding expiry; users can list and close their sessions.
+- API access tokens have a scope and an expiry date, are stored only as SHA-256, and can be revoked from the account menu. Changing the password revokes them all.
 - CSRF protection (custom header + same-origin check), strict CSP and security headers, rate limits on sensitive endpoints.
 - Uploads are validated by their real file signature (no SVG) and served sandboxed.
 
@@ -123,7 +125,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ```bash
 npm ci
-npm test       # 30 tests with a temporary database and fake AI providers (no network)
+npm test       # 50 tests with a temporary database and fake AI providers (no network)
 DATA_DIR=/tmp/nb EMBED_PROVIDER=fake CHAT_PROVIDER=fake SETUP_TOKEN=dev PORT=8394 node server.js
 ```
 

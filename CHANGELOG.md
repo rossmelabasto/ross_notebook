@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased: access tokens and API v1
+
+- *Account → Access tokens*: personal tokens with read or write scope and an expiry of 7 to 365 days. The value is shown once and only its SHA-256 is stored. Changing or resetting a password revokes every token of that account.
+- `/api/v1`: search, list, read and add notes with a token. Paginated, rate limited, and documented in [docs/API.md](docs/API.md). Session cookies do not work there, and tokens do not work anywhere else.
+- Notes added through the API carry the token's name as their sender, so the thread shows what you did not write yourself.
+- API search waits at most 4 seconds for the embedding and then answers with keywords only. Demo accounts always search by keyword, to spare the free quota.
+- Rate limited responses now include `Retry-After`.
+- Migration v3 adds the `api_tokens` table and changes nothing else.
+
 ## 2026-10-07 — Public demo and quota meters
 
 - *Try the demo* (`DEMO_ENABLED=1`): a temporary 24-hour account with sample notes in Spanish or English, a pre-read whiteboard photo, and ready-made flashcards and quiz. Limits per account (8 AI questions, 2 study sets, 2 small photos, 2 short voice notes, no imports, no password changes), at most 3 demos per IP per hour, 25 active at once, and global daily caps. Leaving the demo deletes it; expired demos are cleaned up every 30 minutes. Demo accounts are hidden from the admin user list.
