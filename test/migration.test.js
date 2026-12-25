@@ -31,7 +31,7 @@ test('migración v0 → v1', async () => {
   const { db, getMeta } = await import('../lib/db.js');
   const { getUserBySession } = await import('../lib/auth.js');
 
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
   assert.equal(getUserBySession('legacy-token').username, 'ana', 'la sesión vieja sigue valiendo');
   assert.equal(db.prepare("SELECT COUNT(*) c FROM sessions WHERE token = 'legacy-token'").get().c, 0, 'pero ya no está en claro');
   assert.equal(db.prepare('SELECT COUNT(*) c FROM chunks').get().c, 0, 'chunks viejos descartados');
@@ -44,4 +44,17 @@ test('migración v0 → v1', async () => {
   const r = await indexNote(1);
   assert.equal(r.chunks, 1);
   assert.match(db.prepare('SELECT content FROM chunks').get().content, /^\[\d{4}-\d{2}-\d{2}\] La revolución/);
+});
+
+test('migración v2 → v3: agrega los tokens sin tocar lo que había', async () => {
+  const { db, migrate } = await import('../lib/db.js');
+  const { createToken, getUserByToken } = await import('../lib/tokens.js');
+  db.exec('DROP TABLE api_tokens; PRAGMA user_version = 2');
+  const snapshot = () => JSON.stringify(['users', 'sessions', 'notes', 'messages', 'chunks'].map((t) => db.prepare(`SELECT * FROM ${t}`).all()));
+  const before = snapshot();
+  migrate();
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  assert.equal(snapshot(), before);
+  const { token } = createToken({ id: 1 }, { name: 'cli', scopes: ['read'], days: 1 });
+  assert.equal(getUserByToken(token).user.username, 'ana');
 });

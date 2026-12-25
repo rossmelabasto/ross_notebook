@@ -12,6 +12,7 @@ import {
 import { createDemoUser, deleteUserWithFiles, demoInfo, checkDemo } from '../lib/demo.js';
 import { getUserBySession } from '../lib/auth.js';
 import { scheduleIndex } from '../lib/jobs.js';
+import { revokeAllTokens } from '../lib/tokens.js';
 
 export const router = Router();
 
@@ -89,7 +90,9 @@ router.put(
     if (!isValidPassword(password)) fail(400, 'bad_password', 'Invalid password (min 8 characters)');
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), req.user.id);
     const closed = revokeOtherSessions(req.user.id, req.user.sessionId);
-    res.json({ ok: true, closedSessions: closed });
+    // quien cambia la contraseña por sospecha espera cortar todo acceso, también el de los tokens
+    const revoked = revokeAllTokens(req.user.id);
+    res.json({ ok: true, closedSessions: closed, revokedTokens: revoked });
   }
 );
 

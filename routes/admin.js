@@ -4,6 +4,7 @@ import { db } from '../lib/db.js';
 import { config } from '../lib/config.js';
 import { hashPassword, USERNAME_RE, isValidPassword, revokeAllSessions } from '../lib/auth.js';
 import { fail, intParam, limiter, requireAdmin, requireAuth } from '../lib/http.js';
+import { revokeAllTokens } from '../lib/tokens.js';
 import { userFiles, unlinkQuiet } from '../lib/media.js';
 import { queueStats } from '../lib/jobs.js';
 import { embedSpace } from '../lib/llm.js';
@@ -41,13 +42,14 @@ router.post('/users', limiter('users', 10, 60_000), (req, res) => {
   }
 });
 
-// Resetear la contraseña de otro usuario (cierra todas sus sesiones)
+// Resetear la contraseña de otro usuario (cierra todas sus sesiones y revoca sus tokens)
 router.put('/users/:id/password', (req, res) => {
   const id = intParam(req.params.id);
   if (!isValidPassword(req.body?.password)) fail(400, 'bad_password', 'Invalid password (min 8 characters)');
   const info = db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(req.body.password), id);
   if (!info.changes) fail(404, 'user_not_found', 'User not found');
   revokeAllSessions(id);
+  revokeAllTokens(id);
   res.json({ ok: true });
 });
 

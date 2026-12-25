@@ -10,6 +10,8 @@ import { router as mediaRoutes } from './routes/media.js';
 import { router as importRoutes } from './routes/import.js';
 import { router as askRoutes } from './routes/ask.js';
 import { router as studyRoutes } from './routes/study.js';
+import { router as tokenRoutes } from './routes/tokens.js';
+import { router as v1Routes } from './routes/v1.js';
 
 export function createApp() {
   const app = express();
@@ -18,14 +20,17 @@ export function createApp() {
 
   app.use(securityHeaders);
 
-  const api = express.Router();
-  api.use(express.json({ limit: '6mb' }));
-  api.use(csrfGuard);
-  api.use((req, res, next) => {
+  app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+  app.use('/api/v1', v1Routes);
+
+  const api = express.Router();
+  api.use(express.json({ limit: '6mb' }));
+  api.use(csrfGuard);
   api.use(authRoutes);
+  api.use(tokenRoutes);
   api.use('/admin', adminRoutes);
   api.use(noteRoutes);
   api.use(mediaRoutes);
