@@ -24,12 +24,12 @@ export async function doInstall() {
 function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js').then((reg) => {
-    if (reg.waiting && navigator.serviceWorker.controller) showUpdateToast(reg.waiting);
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdateToast(reg);
     // versión nueva lista → avisar con un botón para recargar
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateToast(w);
+        if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateToast(reg);
       });
     });
     // una app instalada puede quedar abierta días: se busca versión nueva al volver a ella
@@ -37,15 +37,17 @@ function registerSW() {
   }).catch(() => {});
 }
 
-function showUpdateToast(worker) {
+function showUpdateToast(reg) {
   const box = document.getElementById('toasts');
   if (box.querySelector('.toast.update')) return;
   const tEl = el('div', 'toast update');
   tEl.append(icon('refresh', 'toast-ic'), el('span', 'toast-msg', t('app.updated')));
   const b = el('button', 'btn btn-sm btn-primary', t('app.reload'));
   b.onclick = () => {
+    // la que espera ahora: si llegaron dos versiones seguidas, la del primer aviso ya no sirve
+    if (!reg.waiting) return location.reload();
     navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
-    worker.postMessage('update');
+    reg.waiting.postMessage('update');
   };
   tEl.appendChild(b);
   box.appendChild(tEl);
